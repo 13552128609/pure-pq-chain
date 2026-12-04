@@ -1,0 +1,4 @@
+time=2026-12-04T21:37:57.801+08:00 level=INFO msg="P2P listening" addr=127.0.0.1:31102 nodeID=0xb50c1e88e53e18bf234ebf436bd6336834a44b82 trustedLinks=true
+time=2026-12-04T21:37:57.801+08:00 level=INFO msg="chain loaded" chainId=7777 head=0 hash=6eff95..ade8ae
+time=2026-12-04T21:37:58.751+08:00 level=INFO msg="peer connected" peer=127.0.0.1:44726/public/in
+time=2026-12-04T21:37:58.968+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31100/trusted:0x433Bbfa0/out

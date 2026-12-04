@@ -1,0 +1,37 @@
+[21:37:24] machine: Intel(R) Core(TM) i7-6700HQ CPU @ 2.60GHz, 8 CPUs, go1.25.5, Linux 7.0.0-44-generic
+[21:37:24] git commit 071ba74
+
+[21:37:24] ===== create devnet (1 validator, 2 funded accounts, 5 s blocks) and start the validator =====
+[21:37:24] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet devnet --out /home/jacob/wanchain/pure-pq-chain/tests/.work/03_m1_transfer --validators 1 --accounts 2 --period 5 --epoch 17280
+validator 0: 0x26e2CC874604B3f0888f1D6429A325CB8C0993E0  node id 0x8a2056d83217E4aDa8993003ffD6B0dD7f1a77f7  (/home/jacob/wanchain/pure-pq-chain/tests/.work/03_m1_transfer/validator0/UTC--2026-12-04T13-37-24--26e2cc874604b3f0888f1d6429a325cb8c0993e0.json)
+account 0:   0x843DC7614C88efd4E3dA3D007b26C03b7bC4bA7D  (/home/jacob/wanchain/pure-pq-chain/tests/.work/03_m1_transfer/keystore/UTC--2026-12-04T13-37-25--843dc7614c88efd4e3da3d007b26c03b7bc4ba7d.json)
+account 1:   0x1Aa52f9717B17251Cc590082F97fB76Fe64B81fC  (/home/jacob/wanchain/pure-pq-chain/tests/.work/03_m1_transfer/keystore/UTC--2026-12-04T13-37-25--1aa52f9717b17251cc590082f97fb76fe64b81fc.json)
+psk:         /home/jacob/wanchain/pure-pq-chain/tests/.work/03_m1_transfer/psk.txt
+genesis:     /home/jacob/wanchain/pure-pq-chain/tests/.work/03_m1_transfer/genesis.json
+password:    /home/jacob/wanchain/pure-pq-chain/tests/.work/03_m1_transfer/password.txt
+[21:37:39] PASS: chain reaches height 3
+
+[21:37:39] ===== block interval =====
+[21:37:39] PASS: seconds between block 2 and 3 (5)
+[21:37:39] $ rpc http://127.0.0.1:18601 pq_chainInfo
+{"blockPeriod": 5, "chainId": "0x1e61", "defaultSigAlg": "SLH-DSA-SHAKE-128s", "minGasPrice": "0x3b9aca00", "pendingTxCount": 0, "supportedAlgs": ["SLH-DSA-SHAKE-128s", "SLH-DSA-SHAKE-128f"], "transferGas": 24000}
+
+[21:37:39] ===== transfer 12.5 PQC signed with SLH-DSA-SHAKE-128s =====
+[21:37:39] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet transfer --rpc http://127.0.0.1:18601 --key /home/jacob/wanchain/pure-pq-chain/tests/.work/03_m1_transfer/keystore/UTC--2026-12-04T13-37-25--1aa52f9717b17251cc590082f97fb76fe64b81fc.json --password-file /home/jacob/wanchain/pure-pq-chain/tests/.work/03_m1_transfer/password.txt --to 0x843DC7614C88efd4E3dA3D007b26C03b7bC4bA7D --value 12.5 --wait
+tx:   0x37e5b9b146ce82fdb2bac52b4fb3064048244c7f5102ec3e20c989f743cb1fe9
+from: 0x1Aa52f9717B17251Cc590082F97fB76Fe64B81fC
+sig:  SLH-DSA-SHAKE-128s, 7856 bytes, signed+sent in 1.553s
+mined in block 0x4, status 0x1
+[21:37:45] PASS: recipient balance (1000012.5)
+[21:37:45] PASS: proposer earned the fee (24000 gas x 1 gwei) (0.000024)
+
+[21:37:45] ===== restart: head and state persist =====
+[21:37:50] PASS: chain continues after restart beyond height 4
+[21:37:50] PASS: recipient balance after restart (1000012.5)
+
+[21:37:50] ===== overdraft is rejected =====
+error: insufficient funds for gas * price + value
+[21:37:52] PASS: transfer of 2,000,000 PQC refused by the node
+[21:37:52] PASS: node warnings/errors (0)
+
+[21:37:52] RESULT: 03_m1_transfer PASSED

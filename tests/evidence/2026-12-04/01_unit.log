@@ -1,0 +1,101 @@
+[21:29:17] machine: Intel(R) Core(TM) i7-6700HQ CPU @ 2.60GHz, 8 CPUs, go1.25.5, Linux 7.0.0-44-generic
+[21:29:17] git commit 071ba74
+
+[21:29:22] ===== go vet ./... =====
+[21:29:22] PASS: go vet clean
+
+[21:29:22] ===== go test -v ./... (normal mode) =====
+?   	github.com/wanchain/pure-pq-chain/client	[no test files]
+?   	github.com/wanchain/pure-pq-chain/cmd/pqbench	[no test files]
+?   	github.com/wanchain/pure-pq-chain/cmd/pqnode	[no test files]
+?   	github.com/wanchain/pure-pq-chain/cmd/pqwallet	[no test files]
+=== RUN   TestBFTAllOnline
+--- PASS: TestBFTAllOnline (4.66s)
+=== RUN   TestBFTOneValidatorOffline
+    engine_test.go:200: blocks committed after a round change (incl. pruned certs not counted): 1
+--- PASS: TestBFTOneValidatorOffline (8.66s)
+=== RUN   TestBFTNoQuorumNoProgress
+time=2026-12-04T21:29:38.698+08:00 level=ERROR msg="sign proposal" v=3 err="persist sign state: open /tmp/TestBFTOneValidatorOffline582439614/003/signstate.json.tmp: no such file or directory"
+--- PASS: TestBFTNoQuorumNoProgress (6.01s)
+=== RUN   TestSignerRefusesDoubleSign
+--- PASS: TestSignerRefusesDoubleSign (0.42s)
+PASS
+ok  	github.com/wanchain/pure-pq-chain/consensus	19.773s
+?   	github.com/wanchain/pure-pq-chain/contracts	[no test files]
+=== RUN   TestTransfersEndToEnd
+--- PASS: TestTransfersEndToEnd (3.81s)
+=== RUN   TestRejectInvalidBlocks
+--- PASS: TestRejectInvalidBlocks (0.81s)
+=== RUN   TestTxRejections
+--- PASS: TestTxRejections (0.34s)
+=== RUN   TestValidatorSetChangeAcrossEpochs
+--- PASS: TestValidatorSetChangeAcrossEpochs (6.24s)
+=== RUN   TestERC20AndFactory
+    evm_test.go:94: ERC-20 deploy gas: 512078
+    evm_test.go:110: ERC-20 transfer gas: 54461
+--- PASS: TestERC20AndFactory (1.21s)
+=== RUN   TestSLHDSAPrecompileAndNoEcrecover
+    evm_test.go:184: SLH-DSA-SHAKE-128s on-chain verify tx: 202699 gas, 8100 bytes calldata
+    evm_test.go:184: SLH-DSA-SHAKE-128f on-chain verify tx: 419176 gas, 17316 bytes calldata
+--- PASS: TestSLHDSAPrecompileAndNoEcrecover (4.40s)
+PASS
+ok  	github.com/wanchain/pure-pq-chain/core	16.831s
+?   	github.com/wanchain/pure-pq-chain/core/types	[no test files]
+=== RUN   TestSignVerifyAllAlgs
+=== RUN   TestSignVerifyAllAlgs/SLH-DSA-SHAKE-128s
+=== RUN   TestSignVerifyAllAlgs/SLH-DSA-SHAKE-128f
+--- PASS: TestSignVerifyAllAlgs (2.71s)
+    --- PASS: TestSignVerifyAllAlgs/SLH-DSA-SHAKE-128s (2.61s)
+    --- PASS: TestSignVerifyAllAlgs/SLH-DSA-SHAKE-128f (0.10s)
+=== RUN   TestKeyFromSeedDeterministic
+--- PASS: TestKeyFromSeedDeterministic (0.51s)
+=== RUN   TestPrivateKeyRoundTrip
+--- PASS: TestPrivateKeyRoundTrip (2.20s)
+=== RUN   TestKeystore
+--- PASS: TestKeystore (0.27s)
+PASS
+ok  	github.com/wanchain/pure-pq-chain/crypto/pq	5.701s
+?   	github.com/wanchain/pure-pq-chain/node	[no test files]
+=== RUN   TestTrustedHandshakeAndEncryption
+--- PASS: TestTrustedHandshakeAndEncryption (0.28s)
+=== RUN   TestTamperedFrameRejected
+--- PASS: TestTamperedFrameRejected (0.29s)
+=== RUN   TestHandshakeRejections
+=== RUN   TestHandshakeRejections/wrong_PSK
+=== RUN   TestHandshakeRejections/initiator_not_allowlisted
+=== RUN   TestHandshakeRejections/responder_is_not_expected_node
+=== RUN   TestHandshakeRejections/responder_has_no_PSK
+=== RUN   TestHandshakeRejections/wrong_genesis
+=== RUN   TestHandshakeRejections/self_connection
+--- PASS: TestHandshakeRejections (0.02s)
+    --- PASS: TestHandshakeRejections/wrong_PSK (0.00s)
+    --- PASS: TestHandshakeRejections/initiator_not_allowlisted (0.00s)
+    --- PASS: TestHandshakeRejections/responder_is_not_expected_node (0.00s)
+    --- PASS: TestHandshakeRejections/responder_has_no_PSK (0.00s)
+    --- PASS: TestHandshakeRejections/wrong_genesis (0.00s)
+    --- PASS: TestHandshakeRejections/self_connection (0.00s)
+=== RUN   TestPublicHandshakeIsPlaintext
+--- PASS: TestPublicHandshakeIsPlaintext (0.01s)
+=== RUN   TestReplayedHelloGetsNoSignature
+--- PASS: TestReplayedHelloGetsNoSignature (0.01s)
+=== RUN   TestNetworkSyncAndTxPropagation
+--- PASS: TestNetworkSyncAndTxPropagation (6.21s)
+PASS
+ok  	github.com/wanchain/pure-pq-chain/p2p	6.836s
+?   	github.com/wanchain/pure-pq-chain/rpcapi	[no test files]
+?   	github.com/wanchain/pure-pq-chain/tests/tools/nodeid	[no test files]
+=== RUN   TestPoolOrderingAndRules
+--- PASS: TestPoolOrderingAndRules (1.24s)
+PASS
+ok  	github.com/wanchain/pure-pq-chain/txpool	1.253s
+[21:29:44] PASS: go test exit status (0)
+[21:29:44] test functions passed: 21, failed: 0
+
+[21:29:44] ===== go test -race (consensus, p2p, core; timeouts x25) =====
+ok  	github.com/wanchain/pure-pq-chain/consensus	198.656s
+ok  	github.com/wanchain/pure-pq-chain/p2p	111.326s
+ok  	github.com/wanchain/pure-pq-chain/core	377.766s
+[21:36:06] PASS: race-mode test exit status (0)
+[21:36:06] PASS: data races reported (0)
+
+[21:36:06] RESULT: 01_unit PASSED

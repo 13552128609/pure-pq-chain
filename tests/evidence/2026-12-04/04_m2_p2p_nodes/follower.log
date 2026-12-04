@@ -1,0 +1,4 @@
+time=2026-12-04T21:37:57.747+08:00 level=INFO msg="JSON-RPC listening" addr=127.0.0.1:18611
+time=2026-12-04T21:37:57.747+08:00 level=INFO msg="P2P listening" addr=127.0.0.1:31103 nodeID=0xf0f0d01f94f23bbec9353ef4b211c9fbf3d99403 trustedLinks=false
+time=2026-12-04T21:37:57.747+08:00 level=INFO msg="chain loaded" chainId=7777 head=0 hash=6eff95..ade8ae
+time=2026-12-04T21:37:58.751+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31102/public/out

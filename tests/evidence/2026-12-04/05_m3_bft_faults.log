@@ -1,0 +1,62 @@
+[21:38:15] machine: Intel(R) Core(TM) i7-6700HQ CPU @ 2.60GHz, 8 CPUs, go1.25.5, Linux 7.0.0-44-generic
+[21:38:15] git commit 071ba74
+
+[21:38:15] ===== 7 validators, full PSK mesh =====
+[21:38:15] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet devnet --out /home/jacob/wanchain/pure-pq-chain/tests/.work/05_m3_bft_faults --validators 7 --accounts 1 --period 5 --epoch 17280
+validator 0: 0x54712dA175262c3B733d23402Fe9Cc7cF4B1214b  node id 0x700B46ca90dAC73Db6229FaD24e37c0D1cE075f2  (/home/jacob/wanchain/pure-pq-chain/tests/.work/05_m3_bft_faults/validator0/UTC--2026-12-04T13-38-16--54712da175262c3b733d23402fe9cc7cf4b1214b.json)
+validator 1: 0x0c3af8165d8e1Aa80d71f08af6991DcaF9B81e57  node id 0x5950321cFC5482E0753aD85E13671Ab55508665B  (/home/jacob/wanchain/pure-pq-chain/tests/.work/05_m3_bft_faults/validator1/UTC--2026-12-04T13-38-16--0c3af8165d8e1aa80d71f08af6991dcaf9b81e57.json)
+validator 2: 0x1Ce885DCD7D7A8BDC0F356752E2608429c72CFfD  node id 0xf9a7A8745A3b5132c8919e0B421A358EDB18B274  (/home/jacob/wanchain/pure-pq-chain/tests/.work/05_m3_bft_faults/validator2/UTC--2026-12-04T13-38-16--1ce885dcd7d7a8bdc0f356752e2608429c72cffd.json)
+validator 3: 0x77466aFF7F7D4744562025924a9FC22b9D9cCCB8  node id 0xb11238F5BE0d72933d46Ec6048726D325B9870eC  (/home/jacob/wanchain/pure-pq-chain/tests/.work/05_m3_bft_faults/validator3/UTC--2026-12-04T13-38-16--77466aff7f7d4744562025924a9fc22b9d9cccb8.json)
+validator 4: 0x9759574cbD4466FC7c2B2248A973B593e7f661Af  node id 0xc21c5FEDDB2A047f89b2d24e46d882952d8D574c  (/home/jacob/wanchain/pure-pq-chain/tests/.work/05_m3_bft_faults/validator4/UTC--2026-12-04T13-38-16--9759574cbd4466fc7c2b2248a973b593e7f661af.json)
+validator 5: 0xce3aF32d58aBB706f524a41c668B31A7336578a8  node id 0x66eAC4FfbdA5a8830C755FbAFA2F048FEF189f68  (/home/jacob/wanchain/pure-pq-chain/tests/.work/05_m3_bft_faults/validator5/UTC--2026-12-04T13-38-16--ce3af32d58abb706f524a41c668b31a7336578a8.json)
+validator 6: 0x2f17Fb19CA7185C45feECee46265E9d210e5362e  node id 0x4d6fD823A3d6738783a1f1C81522d733AFf88341  (/home/jacob/wanchain/pure-pq-chain/tests/.work/05_m3_bft_faults/validator6/UTC--2026-12-04T13-38-16--2f17fb19ca7185c45feecee46265e9d210e5362e.json)
+account 0:   0xCE02eaEEEC765350a25841B84Ab67DdC1EFfbdF9  (/home/jacob/wanchain/pure-pq-chain/tests/.work/05_m3_bft_faults/keystore/UTC--2026-12-04T13-38-16--ce02eaeeec765350a25841b84ab67ddc1effbdf9.json)
+psk:         /home/jacob/wanchain/pure-pq-chain/tests/.work/05_m3_bft_faults/psk.txt
+genesis:     /home/jacob/wanchain/pure-pq-chain/tests/.work/05_m3_bft_faults/genesis.json
+password:    /home/jacob/wanchain/pure-pq-chain/tests/.work/05_m3_bft_faults/password.txt
+[21:38:35] PASS: chain reaches height 4
+[21:38:36] head certificate: {"blockHash": "0x13afb3ff2fdd0adb6199ac7b6618d78106b228218c004d6c446f7bb1b6fb4a28", "height": 4, "round": 0, "signerIndexes": [0, 1, 2, 3, 5], "size": 85518}
+[21:38:36] PASS: head certificate signatures (quorum 5 of 7) (5 >= 5)
+[21:38:36] $ rpc http://127.0.0.1:18620 pq_getValidators
+{"epoch": 0, "epochLength": 17280, "pendingChanges": null, "quorum": 5, "validators": [{"address": "0x54712da175262c3b733d23402fe9cc7cf4b1214b", "alg": "SLH-DSA-SHAKE-128f", "pubKey": "76d8b75a15607e9feed0d8938dd20713466daf22e00c205b7955ab64f562506c", "nodeId": "0x700b46ca90dac73db6229fad24e37c0d1ce075f2"}, {"address": "0x0c3af8165d8e1aa80d71f08af6991dcaf9b81e57", "alg": "SLH-DSA-SHAKE-128f", "pubKey": "305cba2cc4ab44a5872789caa82cfea7242bf2bb4bf20e280eafcd09e25040a0", "nodeId": "0x5950321cfc5482e0753ad85e13671ab55508665b"}, {"address": "0x1ce885dcd7d7a8bdc0f356752e2608429c72cffd", "alg": "SLH-DSA-SHAKE-128f", "pubKey": "9dfc5359392257a123bd3e97cb198765d26b948cc9f5d0e53f875ed161de8b42", "nodeId": "0xf9a7a8745a3b5132c8919e0b421a358edb18b274"}, {"address": "0x77466aff7f7d4744562025924a9fc22b9d9cccb8", "alg": "SLH-DSA-SHAKE-128f", "pubKey": "db60d1e189fe78a747a3c1bb4c4f2c85fbdb5c294feec52879c5107a1e9a339f", "nodeId": "0xb11238f5be0d72933d46ec6048726d325b9870ec"}, {"address": "0x9759574cbd4466fc7c2b2248a973b593e7f661af", "alg": "SLH-DSA-SHAKE-128f", "pubKey": "d556d511d6ebe00b92f835a61a0488566e7b0ce273a4e6f8ecfbebff22d41005", "nodeId": "0xc21c5feddb2a047f89b2d24e46d882952d8d574c"}, {"address": "0xce3af32d58abb706f524a41c668b31a7336578a8", "alg": "SLH-DSA-SHAKE-128f", "pubKey": "27f7ef7993f2bca3271775ae89685a0f8bec1b1febea982efb26728d36291688", "nodeId": "0x66eac4ffbda5a8830c755fbafa2f048fef189f68"}, {"address": "0x2f17fb19ca7185c45feecee46265e9d210e5362e", "alg": "SLH-DSA-SHAKE-128f", "pubKey": "e4f7cbe75bfde4ecbde753f4b5a1da6f4c66e208c4cc524755830a1b53a30451", "nodeId": "0x4d6fd823a3d6738783a1f1c81522d733aff88341"}]}
+[21:38:36] $ rpc http://127.0.0.1:18620 pq_consensusStatus
+{"height": 5, "round": 0, "step": "propose", "locked": false}
+
+[21:38:36] ===== transfer through the network =====
+[21:38:36] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet transfer --rpc http://127.0.0.1:18620 --key /home/jacob/wanchain/pure-pq-chain/tests/.work/05_m3_bft_faults/keystore/UTC--2026-12-04T13-38-16--ce02eaeeec765350a25841b84ab67ddc1effbdf9.json --password-file /home/jacob/wanchain/pure-pq-chain/tests/.work/05_m3_bft_faults/password.txt --to 0x00000000000000000000000000000000000000cc --value 3.5 --wait
+tx:   0xba7a8c4f098449a3d77bb8ce47c02dcfa0e25bcf961a691570029173eeca5088
+from: 0xCE02eaEEEC765350a25841B84Ab67DdC1EFfbdF9
+sig:  SLH-DSA-SHAKE-128s, 7856 bytes, signed+sent in 1.51s
+mined in block 0x5, status 0x1
+[21:38:41] PASS: recipient balance (3.5)
+
+[21:38:41] ===== steady-state resource usage per validator (20 s window after start-up) =====
+[21:39:01] v0: 10.0% of one core over 20s, 40 MB
+[21:39:01] v1: 9.7% of one core over 20s, 36 MB
+[21:39:01] v2: 9.5% of one core over 20s, 38 MB
+[21:39:01] v3: 8.6% of one core over 20s, 37 MB
+[21:39:01] v4: 8.9% of one core over 20s, 37 MB
+[21:39:01] v5: 8.9% of one core over 20s, 36 MB
+[21:39:01] v6: 9.7% of one core over 20s, 37 MB
+[21:39:01] load average: 2.50 3.45 6.95
+
+[21:39:01] ===== stop validators 6 and 5 (5/7 online = quorum) =====
+[21:39:35] PASS: blocks in 30 s with 5/7 online (4 >= 2)
+
+[21:39:35] ===== stop validator 4 (4/7 online < quorum) =====
+[21:40:15] PASS: blocks in 30 s with 4/7 online (chain must halt, not fork) (0)
+
+[21:40:15] ===== restart validator 4 (back to 5/7) =====
+[21:41:00] PASS: blocks in 45 s after recovery (7 >= 3)
+
+[21:41:00] ===== restart validators 5 and 6; all must converge on one chain =====
+[21:41:31] PASS: validator 1 block 25 hash (0x681e9435b0c55d730fded77e0763ea75f8bbe8fb80bb5de9c313947796f51268)
+[21:41:31] PASS: validator 2 block 25 hash (0x681e9435b0c55d730fded77e0763ea75f8bbe8fb80bb5de9c313947796f51268)
+[21:41:31] PASS: validator 3 block 25 hash (0x681e9435b0c55d730fded77e0763ea75f8bbe8fb80bb5de9c313947796f51268)
+[21:41:31] PASS: validator 4 block 25 hash (0x681e9435b0c55d730fded77e0763ea75f8bbe8fb80bb5de9c313947796f51268)
+[21:41:31] PASS: validator 5 block 25 hash (0x681e9435b0c55d730fded77e0763ea75f8bbe8fb80bb5de9c313947796f51268)
+[21:41:31] PASS: validator 6 block 25 hash (0x681e9435b0c55d730fded77e0763ea75f8bbe8fb80bb5de9c313947796f51268)
+[21:41:31] blocks committed after a round change (validator 0): 4
+[21:41:31] PASS: EQUIVOCATION (double-sign) reports (0)
+
+[21:41:31] RESULT: 05_m3_bft_faults PASSED

@@ -1,0 +1,19 @@
+time=2026-12-04T21:42:39.828+08:00 level=INFO msg="JSON-RPC listening" addr=127.0.0.1:18650
+time=2026-12-04T21:42:39.828+08:00 level=INFO msg="chain loaded" chainId=7777 head=0 hash=e80e0d..ba0633
+time=2026-12-04T21:42:39.828+08:00 level=INFO msg="BFT validator enabled" validator=0x570558a885d89d6bc8d997aa2103b8bf80daa083 alg=SLH-DSA-SHAKE-128f validators=1 quorum=1
+time=2026-12-04T21:42:40.518+08:00 level=INFO msg="committed block" number=1 hash=41e95e..2f7878 round=0 txs=0 signers=1 certSize=17136
+time=2026-12-04T21:42:42.503+08:00 level=INFO msg="committed block" number=2 hash=ff11e1..dbe6e3 round=0 txs=0 signers=1 certSize=17136
+time=2026-12-04T21:42:44.506+08:00 level=INFO msg="committed block" number=3 hash=53fb3e..8dafc1 round=0 txs=0 signers=1 certSize=17136
+time=2026-12-04T21:42:46.472+08:00 level=INFO msg="committed block" number=4 hash=f3e564..90b82c round=0 txs=0 signers=1 certSize=17136
+time=2026-12-04T21:42:48.530+08:00 level=INFO msg="committed block" number=5 hash=a5568e..ccb5b0 round=0 txs=1 signers=1 certSize=17136
+time=2026-12-04T21:42:50.478+08:00 level=INFO msg="committed block" number=6 hash=88a896..6dd9c1 round=0 txs=0 signers=1 certSize=17136
+time=2026-12-04T21:42:52.598+08:00 level=INFO msg="committed block" number=7 hash=d240ea..e3c830 round=0 txs=0 signers=1 certSize=17136
+time=2026-12-04T21:42:54.594+08:00 level=INFO msg="committed block" number=8 hash=75142d..fafb85 round=0 txs=1 signers=1 certSize=17136
+time=2026-12-04T21:42:56.490+08:00 level=INFO msg="committed block" number=9 hash=8895b0..3f412c round=0 txs=0 signers=1 certSize=17136
+time=2026-12-04T21:42:58.520+08:00 level=INFO msg="committed block" number=10 hash=e8f629..d3d867 round=0 txs=1 signers=1 certSize=17136
+time=2026-12-04T21:43:00.543+08:00 level=INFO msg="committed block" number=11 hash=263379..eb1c19 round=0 txs=0 signers=1 certSize=17136
+time=2026-12-04T21:43:02.586+08:00 level=INFO msg="committed block" number=12 hash=81461c..7b844f round=0 txs=0 signers=1 certSize=17136
+time=2026-12-04T21:43:04.493+08:00 level=INFO msg="committed block" number=13 hash=ebd47a..1e8ea6 round=0 txs=1 signers=1 certSize=17136
+time=2026-12-04T21:43:06.577+08:00 level=INFO msg="committed block" number=14 hash=a25591..ba7ff9 round=0 txs=0 signers=1 certSize=17136
+time=2026-12-04T21:43:08.532+08:00 level=INFO msg="committed block" number=15 hash=a13687..0a8dff round=0 txs=0 signers=1 certSize=17136
+time=2026-12-04T21:43:10.501+08:00 level=INFO msg="committed block" number=16 hash=a0f69a..726c5f round=0 txs=0 signers=1 certSize=17136

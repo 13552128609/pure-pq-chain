@@ -1,0 +1,61 @@
+[21:42:00] machine: Intel(R) Core(TM) i7-6700HQ CPU @ 2.60GHz, 8 CPUs, go1.25.5, Linux 7.0.0-44-generic
+[21:42:00] git commit 071ba74
+[21:42:00] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet devnet --out /home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts --validators 4 --accounts 1 --period 5 --epoch 17280
+validator 0: 0x86f6FA045a8e87Fd8962640aeF2969794013418e  node id 0xE89eFa6CC96a97448D4E5d896699ff01D51d4c29  (/home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/validator0/UTC--2026-12-04T13-42-00--86f6fa045a8e87fd8962640aef2969794013418e.json)
+validator 1: 0xf8534D2Efb6C4cBdC1180d246Bc72db2D48A3A08  node id 0x93AB2079c0a395b3299CcD2CCBadf06FBea070Bc  (/home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/validator1/UTC--2026-12-04T13-42-01--f8534d2efb6c4cbdc1180d246bc72db2d48a3a08.json)
+validator 2: 0x8e8D1cAc23814B7533e933FCF254f2585D576E2a  node id 0x0BAaBAC6d539Dfb8Eca7AF1A16A985E27b5b8A0E  (/home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/validator2/UTC--2026-12-04T13-42-01--8e8d1cac23814b7533e933fcf254f2585d576e2a.json)
+validator 3: 0x0c686c7508F84B088a9532D7542770025f7B585A  node id 0xa7fd5C522Ab2617A8BB14Ab3E8ce1a9ea27543F1  (/home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/validator3/UTC--2026-12-04T13-42-01--0c686c7508f84b088a9532d7542770025f7b585a.json)
+account 0:   0x49d16E0F9494FB05b423d77171064fCd12664564  (/home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/keystore/UTC--2026-12-04T13-42-01--49d16e0f9494fb05b423d77171064fcd12664564.json)
+psk:         /home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/psk.txt
+genesis:     /home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/genesis.json
+password:    /home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/password.txt
+[21:42:11] PASS: chain reaches height 2
+
+[21:42:11] ===== deploy an ERC-20 (QSD, 1,000,000 supply) =====
+[21:42:11] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet token deploy --rpc http://127.0.0.1:18640 --key /home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/keystore/UTC--2026-12-04T13-42-01--49d16e0f9494fb05b423d77171064fcd12664564.json --password-file /home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/password.txt --name Quantum Safe Dollar --symbol QSD --supply 1000000
+tx:   0xba918cec9de89c37badbaad0a88dd95b6ad5b55876ac3d32742c6f659b4573aa (gas limit 614493, 10579 bytes)
+mined in block 0x3, status 0x1, gas used 0x7d04e
+token: 0x11fdf7128a27da5e365a1d862796f662b3fee425 (Quantum Safe Dollar, QSD, supply 1000000)
+[21:42:16] PASS: token address returned
+[21:42:16] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet token info --rpc http://127.0.0.1:18640 --token 0x11fdf7128a27da5e365a1d862796f662b3fee425
+name:        Quantum Safe Dollar
+symbol:      QSD
+decimals:    18
+totalSupply: 1000000
+[21:42:16] PASS: symbol (QSD)
+
+[21:42:16] ===== transfer 250.5 QSD =====
+[21:42:16] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet token transfer --rpc http://127.0.0.1:18640 --key /home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/keystore/UTC--2026-12-04T13-42-01--49d16e0f9494fb05b423d77171064fcd12664564.json --password-file /home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/password.txt --token 0x11fdf7128a27da5e365a1d862796f662b3fee425 --to 0x00000000000000000000000000000000000000bb --amount 250.5
+tx:   0x02992fabf1addda7bb60988845c559ac8dd5bb0b1c6c53903c906a2870896c62 (gas limit 65166, 8000 bytes)
+mined in block 0x4, status 0x1, gas used 0xd421
+[21:42:21] PASS: Bob's balance (250.5 QSD)
+[21:42:21] PASS: sender balance (999749.5 QSD)
+
+[21:42:21] ===== overdraft: revert reason reported before sending =====
+[21:42:21] error: execution reverted: ERC20: insufficient balance
+[21:42:21] PASS: revert reason is 'ERC20: insufficient balance'
+
+[21:42:21] ===== TokenFactory: issue GLD without writing Solidity =====
+[21:42:21] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet token factory --rpc http://127.0.0.1:18640 --key /home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/keystore/UTC--2026-12-04T13-42-01--49d16e0f9494fb05b423d77171064fcd12664564.json --password-file /home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/password.txt
+tx:   0xeee6698fc6b67e94783fdd8630a5992cd98f1f8c2a18d6d7d2f892213f762de4 (gas limit 912051, 11199 bytes)
+mined in block 0x5, status 0x1, gas used 0xb98eb
+factory: 0x0b2b06a9c1678c487e7384defa4ce86716265e1d
+[21:42:26] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet token create --rpc http://127.0.0.1:18640 --key /home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/keystore/UTC--2026-12-04T13-42-01--49d16e0f9494fb05b423d77171064fcd12664564.json --password-file /home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/password.txt --factory 0x0b2b06a9c1678c487e7384defa4ce86716265e1d --name Gold --symbol GLD --supply 777
+tx:   0xecbf5aec1e1a217efc579f7d5371fbac5e3d3058d1f47f23d3caa445086d6f85 (gas limit 628165, 8161 bytes)
+mined in block 0x6, status 0x1, gas used 0x7fccf
+token: 0xba24902b0BA7E8AEFe7d0953c4d8A1E190D840e7
+[21:42:30] PASS: GLD balance of the creator (777 GLD)
+
+[21:42:30] ===== generic deploy of a solc artifact; eth_getCode / eth_getLogs =====
+[21:42:30] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet deploy --rpc http://127.0.0.1:18640 --key /home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/keystore/UTC--2026-12-04T13-42-01--49d16e0f9494fb05b423d77171064fcd12664564.json --password-file /home/jacob/wanchain/pure-pq-chain/tests/.work/07_m4_contracts/password.txt --artifact /home/jacob/wanchain/pure-pq-chain/contracts/build/PQVerifyDemo.json
+tx:   0x6591dbb2488451b21b37ee47fd3d10f7cc84794bd9171921f6c4aff21beed2f4 (gas limit 385666, 9168 bytes)
+mined in block 0x7, status 0x1, gas used 0x4e76d
+contract: 0x61568b01ba32b194ce4d5aaaf56c9e4db754ea08
+[21:42:35] PASS: eth_getCode size of the token (bytes) (1619 >= 1000)
+[21:42:36] PASS: Transfer events of QSD (mint + transfer) (2)
+
+[21:42:36] ===== ecrecover is disabled at the protocol level =====
+[21:42:36] PASS: eth_call to the ecrecover precompile (0x01) returns empty ("0x")
+[21:42:36] PASS: node warnings/errors (0)
+
+[21:42:36] RESULT: 07_m4_contracts PASSED

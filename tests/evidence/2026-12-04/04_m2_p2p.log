@@ -1,0 +1,34 @@
+[21:37:54] machine: Intel(R) Core(TM) i7-6700HQ CPU @ 2.60GHz, 8 CPUs, go1.25.5, Linux 7.0.0-44-generic
+[21:37:54] git commit 071ba74
+
+[21:37:54] ===== devnet: 2 validators, 3 s blocks; sentry and intruder node keys; a wrong PSK =====
+[21:37:54] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet devnet --out /home/jacob/wanchain/pure-pq-chain/tests/.work/04_m2_p2p --validators 2 --accounts 1 --period 3 --epoch 17280
+validator 0: 0x821494aC7B3aFb9f96Ca99f803C04d090Ccf941B  node id 0x433Bbfa09b4eecaCC7C5Bf80BD0624A8e02B123F  (/home/jacob/wanchain/pure-pq-chain/tests/.work/04_m2_p2p/validator0/UTC--2026-12-04T13-37-54--821494ac7b3afb9f96ca99f803c04d090ccf941b.json)
+validator 1: 0x32a4Ef551f8691467C3f2441Ee5A3a8F5dF55739  node id 0xD5F7ca90425ea21810164A12F5bF4F9a36Be7333  (/home/jacob/wanchain/pure-pq-chain/tests/.work/04_m2_p2p/validator1/UTC--2026-12-04T13-37-55--32a4ef551f8691467c3f2441ee5a3a8f5df55739.json)
+account 0:   0xE296Cf36c171032cC1Fe66a511E3a6E2923DE714  (/home/jacob/wanchain/pure-pq-chain/tests/.work/04_m2_p2p/keystore/UTC--2026-12-04T13-37-55--e296cf36c171032cc1fe66a511e3a6e2923de714.json)
+psk:         /home/jacob/wanchain/pure-pq-chain/tests/.work/04_m2_p2p/psk.txt
+genesis:     /home/jacob/wanchain/pure-pq-chain/tests/.work/04_m2_p2p/genesis.json
+password:    /home/jacob/wanchain/pure-pq-chain/tests/.work/04_m2_p2p/password.txt
+[21:37:55] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet nodekey --out /home/jacob/wanchain/pure-pq-chain/tests/.work/04_m2_p2p/sentry.nodekey
+node id: 0xb50C1e88E53E18bf234eBF436bd6336834a44b82
+file:    /home/jacob/wanchain/pure-pq-chain/tests/.work/04_m2_p2p/sentry.nodekey
+[21:37:57] validator node ids: 0x433bbfa09b4eecacc7c5bf80bd0624a8e02b123f 0xd5f7ca90425ea21810164a12f5bf4f9a36be7333; sentry: 0xb50C1e88E53E18bf234eBF436bd6336834a44b82
+[21:38:07] PASS: follower (public link via sentry only) syncs to height 4
+
+[21:38:07] ===== transaction submitted at the follower travels follower -> sentry -> validator =====
+[21:38:07] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet transfer --rpc http://127.0.0.1:18611 --key /home/jacob/wanchain/pure-pq-chain/tests/.work/04_m2_p2p/keystore/UTC--2026-12-04T13-37-55--e296cf36c171032cc1fe66a511e3a6e2923de714.json --password-file /home/jacob/wanchain/pure-pq-chain/tests/.work/04_m2_p2p/password.txt --to 0x00000000000000000000000000000000000000bb --value 7.25 --wait
+tx:   0xe7b2e3e44644cc3539ec517e78ec37d8bd5c8af8385c9ad2786ab2215f87beea
+from: 0xE296Cf36c171032cC1Fe66a511E3a6E2923DE714
+sig:  SLH-DSA-SHAKE-128s, 7856 bytes, signed+sent in 1.577s
+mined in block 0x5, status 0x1
+[21:38:10] PASS: balance seen by the validator's RPC (7.25)
+
+[21:38:10] ===== link types and the intruder =====
+[21:38:13] PASS: validator 0 has trusted (PSK) links (2 >= 2)
+[21:38:13] PASS: follower has a public link (1 >= 1)
+[21:38:13] PASS: intruder connections (wrong PSK) (0)
+[21:38:13] PASS: follower and validator agree on block 6 (0x4e285011efd3e059922537cb880d2cab33ead63a26cafded120432fe0086e3d4)
+[21:38:13] PASS: validator 1 committed blocks via BFT (6 >= 1)
+[21:38:13] PASS: node warnings/errors (0)
+
+[21:38:13] RESULT: 04_m2_p2p PASSED

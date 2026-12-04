@@ -1,0 +1,49 @@
+[21:43:14] machine: Intel(R) Core(TM) i7-6700HQ CPU @ 2.60GHz, 8 CPUs, go1.25.5, Linux 7.0.0-44-generic
+[21:43:14] git commit 071ba74 (+ uncommitted changes)
+[21:43:15] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet devnet --out /home/jacob/wanchain/pure-pq-chain/tests/.work/09_bench_tps --validators 7 --accounts 1 --period 5 --epoch 17280
+validator 0: 0xd3096b9712C5e6D30d1CD9B47dc00b7464447C51  node id 0x5a44BE5392C0aD33525eB76b2222DEd2130b8F54  (/home/jacob/wanchain/pure-pq-chain/tests/.work/09_bench_tps/validator0/UTC--2026-12-04T13-43-15--d3096b9712c5e6d30d1cd9b47dc00b7464447c51.json)
+validator 1: 0xcC9D1886d487cDE5bC7F4197e09733d02b55300b  node id 0x659Ab078faAA3A8F585E538B1fcc8a0c2712aCE9  (/home/jacob/wanchain/pure-pq-chain/tests/.work/09_bench_tps/validator1/UTC--2026-12-04T13-43-15--cc9d1886d487cde5bc7f4197e09733d02b55300b.json)
+validator 2: 0x043c7a9C1036887b03f7F017bc58d0823C51F6A5  node id 0xF89c0560E78e89e2d88b73264F2bDA34d5261256  (/home/jacob/wanchain/pure-pq-chain/tests/.work/09_bench_tps/validator2/UTC--2026-12-04T13-43-15--043c7a9c1036887b03f7f017bc58d0823c51f6a5.json)
+validator 3: 0x1095F7b3F8095581846f91978B1A8583492e1bD5  node id 0x5Ff2bE6EC881052A5575544d5D433Aa3b82427ed  (/home/jacob/wanchain/pure-pq-chain/tests/.work/09_bench_tps/validator3/UTC--2026-12-04T13-43-15--1095f7b3f8095581846f91978b1a8583492e1bd5.json)
+validator 4: 0xcd83A5147e792F4A878561164318fA2a641577D7  node id 0x0094b0BdeB21d345A99Bb3F5F2e46930C7af04ee  (/home/jacob/wanchain/pure-pq-chain/tests/.work/09_bench_tps/validator4/UTC--2026-12-04T13-43-15--cd83a5147e792f4a878561164318fa2a641577d7.json)
+validator 5: 0xf236Fd8Bb9E770070F57106CaeEA05f5ec887aC1  node id 0x585c87e28D5811cfC96Ee75782738CB2B91C63eF  (/home/jacob/wanchain/pure-pq-chain/tests/.work/09_bench_tps/validator5/UTC--2026-12-04T13-43-15--f236fd8bb9e770070f57106caeea05f5ec887ac1.json)
+validator 6: 0x6588ee3562B57d6c513529a53e76b3aE22436Daa  node id 0xf214E7b296622eE596Ef83548aB3F53300B2bF12  (/home/jacob/wanchain/pure-pq-chain/tests/.work/09_bench_tps/validator6/UTC--2026-12-04T13-43-15--6588ee3562b57d6c513529a53e76b3ae22436daa.json)
+account 0:   0x5581285dF1AE0942d296E2F2Cdb7a3e977107bed  (/home/jacob/wanchain/pure-pq-chain/tests/.work/09_bench_tps/keystore/UTC--2026-12-04T13-43-15--5581285df1ae0942d296e2f2cdb7a3e977107bed.json)
+psk:         /home/jacob/wanchain/pure-pq-chain/tests/.work/09_bench_tps/psk.txt
+genesis:     /home/jacob/wanchain/pure-pq-chain/tests/.work/09_bench_tps/genesis.json
+password:    /home/jacob/wanchain/pure-pq-chain/tests/.work/09_bench_tps/password.txt
+[21:43:26] PASS: chain reaches height 2
+
+[21:43:26] ===== pqbench (16 senders x 60 txs, SLH-DSA-SHAKE-128s) =====
+pqbench: 16 senders x 60 txs, SLH-DSA-SHAKE-128s, 8 CPUs
+funded 16 senders in 9.72s
+pre-signed 960 txs in 6m56.072s (2.3 signatures/s on 8 CPUs, 7931 bytes each)
+submitted 960 txs in 2.868s (0 rejected)
+
+block    txs    size(KB)   gas        timestamp
+88       338    2634.8     8112000    1796392235
+89       526    4090.9     12624000   1796392240
+90       96     760.5      2304000    1796392245
+
+included 960/960 txs in 3 blocks (#88..#90); max 526 txs/block
+sustained throughput: 64.0 TPS over 15 s of block time
+[21:50:47] PASS: pqbench exit status (0)
+[21:50:47] PASS: sustained TPS (integer part) (64 >= 1)
+
+[21:50:47] ===== validator CPU right after the load (10 s window) =====
+[21:50:57] v0: 9.8% of one core over 10s, 103 MB
+[21:50:57] v1: 10.1% of one core over 10s, 78 MB
+[21:50:57] v2: 8.9% of one core over 10s, 72 MB
+[21:50:57] v3: 8.4% of one core over 10s, 78 MB
+[21:50:57] v4: 8.9% of one core over 10s, 78 MB
+[21:50:57] v5: 8.5% of one core over 10s, 71 MB
+[21:50:57] v6: 8.9% of one core over 10s, 164 MB
+[21:50:57] PASS: validator 1 agrees on block 91 (0x159548c6b6743c290d463faface7644c46df2fc9ad1ead6f3d24ec87b1cb7697)
+[21:50:57] PASS: validator 2 agrees on block 91 (0x159548c6b6743c290d463faface7644c46df2fc9ad1ead6f3d24ec87b1cb7697)
+[21:50:57] PASS: validator 3 agrees on block 91 (0x159548c6b6743c290d463faface7644c46df2fc9ad1ead6f3d24ec87b1cb7697)
+[21:50:58] PASS: validator 4 agrees on block 91 (0x159548c6b6743c290d463faface7644c46df2fc9ad1ead6f3d24ec87b1cb7697)
+[21:50:58] PASS: validator 5 agrees on block 91 (0x159548c6b6743c290d463faface7644c46df2fc9ad1ead6f3d24ec87b1cb7697)
+[21:50:58] PASS: validator 6 agrees on block 91 (0x159548c6b6743c290d463faface7644c46df2fc9ad1ead6f3d24ec87b1cb7697)
+[21:50:58] PASS: EQUIVOCATION reports (0)
+
+[21:50:58] RESULT: 09_bench_tps PASSED
