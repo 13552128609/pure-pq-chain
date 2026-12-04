@@ -1,0 +1,26 @@
+time=2026-12-05T00:21:28.096+08:00 level=INFO msg="JSON-RPC listening" addr=127.0.0.1:18624
+time=2026-12-05T00:21:28.096+08:00 level=INFO msg="P2P listening" addr=127.0.0.1:31204 nodeID=0x680ad63da3c45f7cc218326fbaf979e86ce2c4dc trustedLinks=true
+time=2026-12-05T00:21:28.096+08:00 level=INFO msg="chain loaded" chainId=7777 head=13 hash=38458b..118286 mode=archive oldestBlockStored=0
+time=2026-12-05T00:21:28.096+08:00 level=INFO msg="BFT validator enabled" validator=0xa68d39d2a6292d0e6b49036f7c9712ac83416936 alg=SLH-DSA-SHAKE-128f validators=7 quorum=5
+time=2026-12-05T00:21:28.296+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31200/trusted:0xf89a9649/out
+time=2026-12-05T00:21:28.303+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31201/trusted:0x1453a787/out
+time=2026-12-05T00:21:28.337+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31202/trusted:0x59CA2922/out
+time=2026-12-05T00:21:28.346+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31203/trusted:0xE66E0b50/out
+time=2026-12-05T00:21:29.770+08:00 level=INFO msg="committed block" number=14 hash=6e5c93..2e2c7b round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:21:31.191+08:00 level=INFO msg="committed block" number=15 hash=be4cc0..fafa45 round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:21:35.795+08:00 level=INFO msg="committed block" number=16 hash=49de10..3b617f round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:21:40.898+08:00 level=INFO msg="committed block" number=17 hash=cef445..5893d5 round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:21:45.854+08:00 level=INFO msg="committed block" number=18 hash=e34e17..548ffe round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:21:54.622+08:00 level=INFO msg="round failed, moving to next round" height=19 round=0
+time=2026-12-05T00:22:00.605+08:00 level=INFO msg="round failed, moving to next round" height=19 round=1
+time=2026-12-05T00:22:01.441+08:00 level=INFO msg="committed block" number=19 hash=c6446c..154876 round=2 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:22:09.530+08:00 level=INFO msg="round failed, moving to next round" height=20 round=0
+time=2026-12-05T00:22:10.360+08:00 level=INFO msg="committed block" number=20 hash=07b221..199607 round=1 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:22:13.705+08:00 level=INFO msg="peer connected" peer=127.0.0.1:43848/trusted:0x03C7f410/in
+time=2026-12-05T00:22:13.911+08:00 level=INFO msg="peer connected" peer=127.0.0.1:43862/trusted:0xF446b765/in
+time=2026-12-05T00:22:14.921+08:00 level=INFO msg="committed block" number=21 hash=2108c2..32c8d0 round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:22:19.955+08:00 level=INFO msg="committed block" number=22 hash=fc5601..e6881f round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:22:24.939+08:00 level=INFO msg="committed block" number=23 hash=e8ce0c..d8afba round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:22:29.921+08:00 level=INFO msg="committed block" number=24 hash=48d566..dc9c03 round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:22:34.917+08:00 level=INFO msg="committed block" number=25 hash=df63a5..17266f round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:22:39.897+08:00 level=INFO msg="committed block" number=26 hash=aa8613..41d437 round=0 txs=0 signers=5 certSize=85518

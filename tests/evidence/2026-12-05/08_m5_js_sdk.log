@@ -1,0 +1,30 @@
+[00:23:50] machine: Intel(R) Core(TM) i7-6700HQ CPU @ 2.60GHz, 8 CPUs, go1.25.5, Linux 7.0.0-44-generic
+[00:23:50] git commit 8dab12b
+
+[00:23:50] ===== build pqchain.wasm from the node's Go code =====
+[00:23:51] PASS: GOOS=js GOARCH=wasm build
+[00:23:51] wasm size: 7.6M
+[00:23:51] node v24.11.1, ethers 6.17.0
+
+[00:23:51] ===== single validator, 2 s blocks =====
+[00:23:51] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet devnet --out /home/jacob/wanchain/pure-pq-chain/tests/.work/08_m5_js_sdk --validators 1 --accounts 1 --period 2 --epoch 17280
+validator 0: 0x37d2Eb9a22728F8354F9d3bB208ccdB818414D22  node id 0x28D7fB9b71a8aC6815928722a536b04912e6B861  (/home/jacob/wanchain/pure-pq-chain/tests/.work/08_m5_js_sdk/validator0/UTC--2026-12-04T16-23-51--37d2eb9a22728f8354f9d3bb208ccdb818414d22.json)
+account 0:   0x4b9Dc156Aa5aE6580Db3d2D92EE8cD0B00515145  (/home/jacob/wanchain/pure-pq-chain/tests/.work/08_m5_js_sdk/keystore/UTC--2026-12-04T16-23-51--4b9dc156aa5ae6580db3d2d92ee8cd0b00515145.json)
+psk:         /home/jacob/wanchain/pure-pq-chain/tests/.work/08_m5_js_sdk/psk.txt
+genesis:     /home/jacob/wanchain/pure-pq-chain/tests/.work/08_m5_js_sdk/genesis.json
+password:    /home/jacob/wanchain/pure-pq-chain/tests/.work/08_m5_js_sdk/password.txt
+[00:23:56] PASS: chain reaches height 2
+
+[00:23:56] ===== SDK end-to-end (sdk/js/test/sdk.test.js) =====
+- connected chainId=7777 as 0x4b9Dc156Aa5aE6580Db3d2D92EE8cD0B00515145, balance 1000000.0 PQC
+- native transfer ok in block 5 (5212 ms incl. SLH-DSA signing)
+- ERC-20 deployed at 0xd585DD70db5862c5A84bA91a849a9c8d357e29a2 (5187 ms)
+- token.transfer ok (gas 54533), Transfer event decoded by ethers
+- revert reason surfaced: ERC20: insufficient balance
+- SLH-DSA signature made in JS verified on chain; tampered one rejected
+- signMessage refused (no ECDSA); signTransaction raw decodes with valid SLH-DSA signature
+ALL SDK TESTS PASSED
+[00:24:22] PASS: sdk.test.js exit status (0)
+[00:24:22] PASS: all SDK checks passed
+
+[00:24:22] RESULT: 08_m5_js_sdk PASSED

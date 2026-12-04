@@ -1,0 +1,55 @@
+[00:22:45] machine: Intel(R) Core(TM) i7-6700HQ CPU @ 2.60GHz, 8 CPUs, go1.25.5, Linux 7.0.0-44-generic
+[00:22:45] git commit 8dab12b
+
+[00:22:45] ===== 4 validators, 2 s blocks, epoch length 10 =====
+[00:22:45] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet devnet --out /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live --validators 4 --accounts 1 --period 2 --epoch 10
+validator 0: 0xC2602D9B69cf7521dF1607ACD23F2B9e0B20b532  node id 0x251404440ae29a27F62D6f1611e80Eb10eaE151C  (/home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/validator0/UTC--2026-12-04T16-22-45--c2602d9b69cf7521df1607acd23f2b9e0b20b532.json)
+validator 1: 0xC9fb8E853367bC5B7207Df5184d72B6356a5BA4e  node id 0xb871d4AC9c4e56F1C1b78f5Ab7B66d6A16577F33  (/home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/validator1/UTC--2026-12-04T16-22-45--c9fb8e853367bc5b7207df5184d72b6356a5ba4e.json)
+validator 2: 0xbEE0861F82BEC9417aFBCeA16Ea192B1022f7F92  node id 0xE6D9898a3A2ffE6f3f5D139671F720d02A003046  (/home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/validator2/UTC--2026-12-04T16-22-45--bee0861f82bec9417afbcea16ea192b1022f7f92.json)
+validator 3: 0xcBB51790B3ED4f89f0c9Ae65cDf727D83F5a1ADF  node id 0x6217265C96DA7cE4699345209a79cFb2dCffa27e  (/home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/validator3/UTC--2026-12-04T16-22-46--cbb51790b3ed4f89f0c9ae65cdf727d83f5a1adf.json)
+account 0:   0x77AA86B22037b6DF1e56C2Fd87479B1e70853509  (/home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/keystore/UTC--2026-12-04T16-22-46--77aa86b22037b6df1e56c2fd87479b1e70853509.json)
+psk:         /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/psk.txt
+genesis:     /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/genesis.json
+password:    /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/password.txt
+[00:22:50] PASS: chain reaches height 2
+[00:22:50] PASS: validators before the change (4)
+
+[00:22:50] ===== new validator: consensus key (128f) and node key =====
+[00:22:50] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet new --dir /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/validator4 --alg SLH-DSA-SHAKE-128f --password-file /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/password.txt
+address: 0x4709dC3f6a61Dee62F087D45Be23d6067F4aD822
+alg:     SLH-DSA-SHAKE-128f
+keyfile: /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/validator4/UTC--2026-12-04T16-22-50--4709dc3f6a61dee62f087d45be23d6067f4ad822.json
+[00:22:50] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet nodekey --out /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/validator4/nodekey
+node id: 0xCe31fBA55f64159dC4f25066028f23CDeDAAb1B3
+file:    /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/validator4/nodekey
+
+[00:22:50] ===== propose -> 3 approvals (quorum of 4) -> submit =====
+[00:22:50] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet valset-propose --rpc http://127.0.0.1:18630 --op add --key /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/validator4/UTC--2026-12-04T16-22-50--4709dc3f6a61dee62f087d45be23d6067f4ad822.json --node-id 0xCe31fBA55f64159dC4f25066028f23CDeDAAb1B3 --out /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/change.json
+proposed add of 0x4709dC3f6a61Dee62F087D45Be23d6067F4aD822 for epoch 0 -> /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/change.json
+next: each current validator runs `pqwallet valset-sign --change /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/change.json --key <validator keystore>`
+[00:22:50] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet valset-sign --change /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/change.json --key /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/validator0/UTC--2026-12-04T16-22-45--c2602d9b69cf7521df1607acd23f2b9e0b20b532.json --password-file /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/password.txt
+approved by 0xC2602D9B69cf7521dF1607ACD23F2B9e0B20b532 (1 approvals)
+[00:22:50] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet valset-sign --change /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/change.json --key /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/validator1/UTC--2026-12-04T16-22-45--c9fb8e853367bc5b7207df5184d72b6356a5ba4e.json --password-file /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/password.txt
+approved by 0xC9fb8E853367bC5B7207Df5184d72B6356a5BA4e (2 approvals)
+[00:22:51] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet valset-sign --change /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/change.json --key /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/validator2/UTC--2026-12-04T16-22-45--bee0861f82bec9417afbcea16ea192b1022f7f92.json --password-file /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/password.txt
+approved by 0xbEE0861F82BEC9417aFBCeA16Ea192B1022f7F92 (3 approvals)
+[00:22:51] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet valset-submit --rpc http://127.0.0.1:18630 --change /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/change.json --key /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/keystore/UTC--2026-12-04T16-22-46--77aa86b22037b6df1e56c2fd87479b1e70853509.json --password-file /home/jacob/wanchain/pure-pq-chain/tests/.work/06_m3_valset_live/password.txt --wait
+submitted add change (3 approvals): tx 0x4fe58e933f2bd0d8ec762c3d86ca19c2f2085b001d26b2027ac3dc135427a567, 59365 bytes
+included in block 0x5; takes effect at the next epoch
+[00:22:56] PASS: pending changes (1)
+[00:22:56] PASS: still 4 validators before the epoch ends (4)
+
+[00:22:56] ===== wait for the epoch boundary =====
+[00:23:07] PASS: chain passes epoch end (height 11)
+[00:23:07] {"epoch": 1, "epochLength": 10, "pendingChanges": null, "quorum": 4, "validators": [{"address": "0xc2602d9b69cf7521df1607acd23f2b9e0b20b532", "alg": "SLH-DSA-SHAKE-128f", "pubKey": "c033a5806ab1d1791c7ac19bbd7eaca5fa807ff8d2e87c5b8510b3ef25c10061", "nodeId": "0x251404440ae29a27f62d6f1611e80eb10eae151c"}, {"address": "0xc9fb8e853367bc5b7207df5184d72b6356a5ba4e", "alg": "SLH-DSA-SHAKE-128f", "pubKey": "192754528628a501bb8bfd3242ae54f73c6bf6d029d29ab436dada9ebff498d0", "nodeId": "0xb871d4ac9c4e56f1c1b78f5ab7b66d6a16577f33"}, {"address": "0xbee0861f82bec9417afbcea16ea192b1022f7f92", "alg": "SLH-DSA-SHAKE-128f", "pubKey": "32434356ae5dbcd0f26e9397b8bc824571d6084cd69239319b9fddba50b9cff0", "nodeId": "0xe6d9898a3a2ffe6f3f5d139671f720d02a003046"}, {"address": "0xcbb51790b3ed4f89f0c9ae65cdf727d83f5a1adf", "alg": "SLH-DSA-SHAKE-128f", "pubKey": "9944af9572586f3591b5849a4c068e0bef9765dc21a76f073c7bfb10d14c5d72", "nodeId": "0x6217265c96da7ce4699345209a79cfb2dcffa27e"}, {"address": "0x4709dc3f6a61dee62f087d45be23d6067f4ad822", "alg": "SLH-DSA-SHAKE-128f", "pubKey": "6f85943c8f69bd90f2eb9e0f965d959a7ba9d8190fa5088078fb770f6eab9133", "nodeId": "0xce31fba55f64159dc4f25066028f23cdedaab1b3"}]}
+[00:23:07] PASS: validators after the epoch (5)
+[00:23:07] PASS: quorum after the epoch (5 validators) (4)
+[00:23:08] PASS: new validator is in the set (True)
+
+[00:23:08] ===== start the new validator; it must sync and sign =====
+[00:23:10] block 12 certificate signers: 0,1,2,3,4 (includes the new validator, index 4)
+[00:23:10] PASS: new validator's precommit appears in a commit certificate (1)
+[00:23:10] PASS: new validator agrees on block 11 (0x635c5de7aafef3c29a011a8a6f17716b4f3a19d13d7c5d580a6f9b2bf9ec9b10)
+[00:23:10] PASS: trusted link accepted only after the on-chain change (1)
+
+[00:23:10] RESULT: 06_m3_valset_live PASSED

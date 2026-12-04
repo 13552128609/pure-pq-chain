@@ -1,0 +1,10 @@
+time=2026-12-05T00:19:07.752+08:00 level=INFO msg="P2P listening" addr=127.0.0.1:31101 nodeID=0x5644349972c509cdf5819ab02e422e9ec723f3b2 trustedLinks=true
+time=2026-12-05T00:19:07.752+08:00 level=INFO msg="chain loaded" chainId=7777 head=0 hash=8b3859..39d4de mode=archive oldestBlockStored=0
+time=2026-12-05T00:19:07.752+08:00 level=INFO msg="BFT validator enabled" validator=0x77cd561ba31be1d368f9e54f6323f58d781d6b67 alg=SLH-DSA-SHAKE-128f validators=2 quorum=2
+time=2026-12-05T00:19:07.914+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31100/trusted:0x510B1263/out
+time=2026-12-05T00:19:09.625+08:00 level=INFO msg="committed block" number=1 hash=475882..f04463 round=0 txs=0 signers=2 certSize=34231
+time=2026-12-05T00:19:12.627+08:00 level=INFO msg="committed block" number=2 hash=fd4c57..f5f06f round=0 txs=0 signers=2 certSize=34231
+time=2026-12-05T00:19:15.689+08:00 level=INFO msg="committed block" number=3 hash=ce57e8..6aee25 round=0 txs=0 signers=2 certSize=34231
+time=2026-12-05T00:19:18.635+08:00 level=INFO msg="committed block" number=4 hash=35587d..fc47b8 round=0 txs=0 signers=2 certSize=34231
+time=2026-12-05T00:19:21.671+08:00 level=INFO msg="committed block" number=5 hash=6f6462..c95241 round=0 txs=1 signers=2 certSize=34231
+time=2026-12-05T00:19:24.772+08:00 level=INFO msg="committed block" number=6 hash=dfdf0a..3faf92 round=0 txs=0 signers=2 certSize=34231

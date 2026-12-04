@@ -1,0 +1,20 @@
+time=2026-12-05T00:22:46.995+08:00 level=INFO msg="JSON-RPC listening" addr=127.0.0.1:18631
+time=2026-12-05T00:22:46.995+08:00 level=INFO msg="P2P listening" addr=127.0.0.1:31301 nodeID=0xb871d4ac9c4e56f1c1b78f5ab7b66d6a16577f33 trustedLinks=true
+time=2026-12-05T00:22:46.995+08:00 level=INFO msg="chain loaded" chainId=7777 head=0 hash=9e31e1..71c80d mode=archive oldestBlockStored=0
+time=2026-12-05T00:22:46.996+08:00 level=INFO msg="BFT validator enabled" validator=0xc9fb8e853367bc5b7207df5184d72b6356a5ba4e alg=SLH-DSA-SHAKE-128f validators=4 quorum=3
+time=2026-12-05T00:22:47.206+08:00 level=INFO msg="peer connected" peer=127.0.0.1:56470/trusted:0xE6D9898a/in
+time=2026-12-05T00:22:47.251+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31300/trusted:0x25140444/out
+time=2026-12-05T00:22:47.355+08:00 level=INFO msg="peer connected" peer=127.0.0.1:56480/trusted:0x6217265C/in
+time=2026-12-05T00:22:48.206+08:00 level=INFO msg="committed block" number=1 hash=c33dce..573bd9 round=0 txs=0 signers=3 certSize=51326
+time=2026-12-05T00:22:49.673+08:00 level=INFO msg="committed block" number=2 hash=d4baac..0b9e1a round=0 txs=0 signers=3 certSize=51326
+time=2026-12-05T00:22:51.948+08:00 level=INFO msg="committed block" number=3 hash=f961e5..204a30 round=0 txs=0 signers=3 certSize=51326
+time=2026-12-05T00:22:53.838+08:00 level=INFO msg="committed block" number=4 hash=5ec130..f2b9c3 round=0 txs=0 signers=3 certSize=51326
+time=2026-12-05T00:22:55.735+08:00 level=INFO msg="committed block" number=5 hash=8c80d2..bacb69 round=0 txs=1 signers=3 certSize=51326
+time=2026-12-05T00:22:57.850+08:00 level=INFO msg="committed block" number=6 hash=d1fdaa..3b40d8 round=0 txs=0 signers=3 certSize=51326
+time=2026-12-05T00:22:59.735+08:00 level=INFO msg="committed block" number=7 hash=362be3..0c243a round=0 txs=0 signers=3 certSize=51326
+time=2026-12-05T00:23:01.769+08:00 level=INFO msg="committed block" number=8 hash=f6649b..4dc5bd round=0 txs=0 signers=3 certSize=51326
+time=2026-12-05T00:23:03.706+08:00 level=INFO msg="committed block" number=9 hash=c0e0af..1d9e10 round=0 txs=0 signers=3 certSize=51326
+time=2026-12-05T00:23:05.712+08:00 level=INFO msg="committed block" number=10 hash=4acd91..e0eda6 round=0 txs=0 signers=3 certSize=51326
+time=2026-12-05T00:23:07.810+08:00 level=INFO msg="committed block" number=11 hash=635c5d..ec9b10 round=0 txs=0 signers=4 certSize=68423
+time=2026-12-05T00:23:08.640+08:00 level=INFO msg="peer connected" peer=127.0.0.1:48704/trusted:0xCe31fBA5/in
+time=2026-12-05T00:23:09.856+08:00 level=INFO msg="committed block" number=12 hash=94c055..23e5dc round=0 txs=0 signers=4 certSize=68423

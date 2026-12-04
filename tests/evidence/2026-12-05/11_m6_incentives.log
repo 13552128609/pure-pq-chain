@@ -1,0 +1,75 @@
+[00:33:32] machine: Intel(R) Core(TM) i7-6700HQ CPU @ 2.60GHz, 8 CPUs, go1.25.5, Linux 7.0.0-44-generic
+[00:33:32] git commit 8dab12b (+ uncommitted changes)
+[00:33:32] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet devnet --out /home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives --validators 4 --accounts 1 --period 1 --epoch 20 --bond 100 --epoch-reward 1
+validator 0: 0x6d29b7250E373F7F48087Ead772a5306dd105201  node id 0x6910e4994eeB999a0F954Eca7E49b08b241C65ED  (/home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/validator0/UTC--2026-12-04T16-33-32--6d29b7250e373f7f48087ead772a5306dd105201.json)
+validator 1: 0x33B110AfA89e02C0dEF92CD33f45bFCb7b60cc5e  node id 0xd421c57B9B9fB00d26C799AfccD1c5E831f810D2  (/home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/validator1/UTC--2026-12-04T16-33-32--33b110afa89e02c0def92cd33f45bfcb7b60cc5e.json)
+validator 2: 0xb5E883ec50D8d2634f33e8a2944100947e1db696  node id 0xCEbC5C84b090Dc1FF4d3245abEbe253665920b15  (/home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/validator2/UTC--2026-12-04T16-33-32--b5e883ec50d8d2634f33e8a2944100947e1db696.json)
+validator 3: 0xB80B9d6c6008AAcefd46a2B4aA6f324d7Eeea48D  node id 0x6A341e14F6d6d8f860b6f11847b6356696Cd1870  (/home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/validator3/UTC--2026-12-04T16-33-32--b80b9d6c6008aacefd46a2b4aa6f324d7eeea48d.json)
+account 0:   0x23b99c4b0968868Fc5aac8b64e07C7e3A3704981  (/home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/keystore/UTC--2026-12-04T16-33-33--23b99c4b0968868fc5aac8b64e07c7e3a3704981.json)
+psk:         /home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/psk.txt
+genesis:     /home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/genesis.json
+password:    /home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/password.txt
+
+[00:33:33] ===== start 4 bonded validators =====
+[00:33:36] PASS: chain reaches height 2
+[00:33:36] PASS: bond of validator 0 (PQC wei) (100000000000000000000)
+
+[00:33:42] ===== wait until the 4 validators form a full mesh =====
+[00:33:42] PASS: every validator has 3 trusted links
+[00:33:42] first full epoch after start-up: 1 (blocks 21..40)
+
+[00:33:42] ===== epoch 1: everybody participates =====
+[00:34:27] PASS: chain passes the end of epoch 1
+[00:34:27] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet validator-status --rpc http://127.0.0.1:18680
+epoch 2 (length 20)  fee pool 0 PQC  burned total 0 PQC
+validator                                    bond (PQC)     participation  last reward (PQC)  status
+0x6d29b7250e373f7f48087ead772a5306dd105201   100            1/1            0.25               ok
+0x33b110afa89e02c0def92cd33f45bfcb7b60cc5e   100            1/1            0.25               ok
+0xb5e883ec50d8d2634f33e8a2944100947e1db696   100            1/1            0.25               ok
+0xb80b9d6c6008aacefd46a2b4aa6f324d7eeea48d   100            1/1            0.25               ok
+[00:34:27] PASS: validator 0 reward for epoch 1 > 0 (wei / 1e9) (250000000 >= 1)
+[00:34:27] PASS: validator 1 reward for epoch 1 > 0 (wei / 1e9) (250000000 >= 1)
+[00:34:27] PASS: validator 2 reward for epoch 1 > 0 (wei / 1e9) (250000000 >= 1)
+[00:34:27] PASS: validator 3 reward for epoch 1 > 0 (wei / 1e9) (250000000 >= 1)
+
+[00:34:27] ===== epoch 2: validator 3 goes offline for ~6 blocks =====
+[00:34:49] PASS: chain continues with 3/4 (to height 52)
+[00:35:00] PASS: chain passes the end of epoch 2
+[00:35:00] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet validator-status --rpc http://127.0.0.1:18680
+epoch 3 (length 20)  fee pool 0 PQC  burned total 0.2500153 PQC
+validator                                    bond (PQC)     participation  last reward (PQC)  status
+0x6d29b7250e373f7f48087ead772a5306dd105201   100            1/1            0.2500153          ok
+0x33b110afa89e02c0def92cd33f45bfcb7b60cc5e   100            1/1            0.2500153          ok
+0xb5e883ec50d8d2634f33e8a2944100947e1db696   100            1/1            0.2500153          ok
+0xb80b9d6c6008aacefd46a2b4aa6f324d7eeea48d   100            1/1            0                  ok
+[00:35:00] PASS: offline validator 3 forfeits its epoch-2 reward (0)
+[00:35:00] PASS: validator 0 still paid for epoch 2 (wei / 1e9) (250015300 >= 1)
+[00:35:00] PASS: burned total > 0 (forfeited share is burned, wei / 1e9) (250015300 >= 1)
+
+[00:35:00] ===== validator 2 double-signs; anyone submits the evidence =====
+[00:35:00] $ bash -c cd '/home/jacob/wanchain/pure-pq-chain' && go run ./tests/tools/doublesign --key '/home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/validator2/UTC--2026-12-04T16-33-32--b5e883ec50d8d2634f33e8a2944100947e1db696.json' --password-file '/home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/password.txt' --chainid 7777 --height 60 --out '/home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/evidence.json'
+wrote conflicting precommits of 0xb5E883ec50D8d2634f33e8a2944100947e1db696 at height 60 to /home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/evidence.json
+[00:35:00] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet evidence-submit --rpc http://127.0.0.1:18680 --file /home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/evidence.json --key /home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/keystore/UTC--2026-12-04T16-33-33--23b99c4b0968868fc5aac8b64e07c7e3a3704981.json --password-file /home/jacob/wanchain/pure-pq-chain/tests/.work/11_m6_incentives/password.txt
+evidence tx 0xa65e85a4723e952f94dbffeb6ab24fa5c7f1aa17bb842088d7389432b06d2243 against 0xb5E883ec50D8d2634f33e8a2944100947e1db696 (height 60, round 0)
+included in block 0x40
+[00:35:04] PASS: validator 2 bond after a 10% slash (90000000000000000000)
+[00:35:04] PASS: validator 2 is jailed
+evidence tx 0x362c9226ced12c9a6fd2ce60ec888b18755cda34ba8fb37c26804d78d76ea3b4 against 0xb5E883ec50D8d2634f33e8a2944100947e1db696 (height 60, round 0)
+[00:35:19] duplicate evidence was not included (expected)
+[00:35:19] PASS: the same evidence again does not slash twice (90000000000000000000)
+[00:35:25] PASS: chain passes the end of epoch 3 (block 81)
+[00:35:25] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet validator-status --rpc http://127.0.0.1:18680
+epoch 4 (length 20)  fee pool 0 PQC  burned total 10.50013652445 PQC
+validator                                    bond (PQC)     participation  last reward (PQC)  status
+0x6d29b7250e373f7f48087ead772a5306dd105201   100            1/1            0.25012122445      ok
+0x33b110afa89e02c0def92cd33f45bfcb7b60cc5e   100            1/1            0.25012122445      ok
+0xb5e883ec50d8d2634f33e8a2944100947e1db696   90             1/1            0                  JAILED through epoch 4
+0xb80b9d6c6008aacefd46a2b4aa6f324d7eeea48d   100            1/1            0.25012122445      ok
+[00:35:25] PASS: jailed validator 2 gets no reward although it kept signing (0)
+[00:35:25] PASS: validator 1 paid for epoch 3 (wei / 1e9) (250121224 >= 1)
+[00:35:26] PASS: validator 1 agrees on block 80 (0x2ade1de0f2a5754a1fce454be5051763894c9ecbed52f6e48f5dea544f7fc512)
+[00:35:26] PASS: validator 2 agrees on block 80 (0x2ade1de0f2a5754a1fce454be5051763894c9ecbed52f6e48f5dea544f7fc512)
+[00:35:26] PASS: validator 3 agrees on block 80 (0x2ade1de0f2a5754a1fce454be5051763894c9ecbed52f6e48f5dea544f7fc512)
+[00:35:26] PASS: EQUIVOCATION detected by the engine (the tool signs outside the network) (0)
+
+[00:35:26] RESULT: 11_m6_incentives PASSED

@@ -1,0 +1,4 @@
+time=2026-12-05T00:18:59.150+08:00 level=INFO msg="JSON-RPC listening" addr=127.0.0.1:18601
+time=2026-12-05T00:18:59.150+08:00 level=INFO msg="chain loaded" chainId=7777 head=4 hash=b4c460..c9b293 mode=archive oldestBlockStored=0
+time=2026-12-05T00:18:59.151+08:00 level=INFO msg="BFT validator enabled" validator=0x607e21510501f473405dfab6f7ae83f080db11b5 alg=SLH-DSA-SHAKE-128f validators=1 quorum=1
+time=2026-12-05T00:19:01.511+08:00 level=INFO msg="committed block" number=5 hash=99632a..8e3651 round=0 txs=0 signers=1 certSize=17136

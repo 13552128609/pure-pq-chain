@@ -1,0 +1,38 @@
+[00:32:06] machine: Intel(R) Core(TM) i7-6700HQ CPU @ 2.60GHz, 8 CPUs, go1.25.5, Linux 7.0.0-44-generic
+[00:32:06] git commit 8dab12b (+ uncommitted changes)
+
+[00:32:06] ===== storage-mode flags =====
+[00:32:06] $ /home/jacob/wanchain/pure-pq-chain/bin/pqwallet devnet --out /home/jacob/wanchain/pure-pq-chain/tests/.work/10_storage --validators 4 --accounts 1 --period 2 --epoch 17280
+validator 0: 0x786Ab492F4c5d9b7cD0F159B0f2064766c195DdF  node id 0x00c0431B75966cE82E0ECE6fB655105aFc9732B6  (/home/jacob/wanchain/pure-pq-chain/tests/.work/10_storage/validator0/UTC--2026-12-04T16-32-06--786ab492f4c5d9b7cd0f159b0f2064766c195ddf.json)
+validator 1: 0xEE2a5E4C51648DCcfAF169E4955cc004Ed113116  node id 0x9de7A6376dBFf4452681f2b6B9543d586846A224  (/home/jacob/wanchain/pure-pq-chain/tests/.work/10_storage/validator1/UTC--2026-12-04T16-32-06--ee2a5e4c51648dccfaf169e4955cc004ed113116.json)
+validator 2: 0xAd12608F27EA11A2313c431f53A74b3E08E66441  node id 0x8f809Ee57819bc5459bAEdB018C29A7488140919  (/home/jacob/wanchain/pure-pq-chain/tests/.work/10_storage/validator2/UTC--2026-12-04T16-32-06--ad12608f27ea11a2313c431f53a74b3e08e66441.json)
+validator 3: 0xa6fe23A2DF97497dD42a78F67222900246308492  node id 0xD328D3333d826c20C4919588423CC0D08aB4e604  (/home/jacob/wanchain/pure-pq-chain/tests/.work/10_storage/validator3/UTC--2026-12-04T16-32-06--a6fe23a2df97497dd42a78f67222900246308492.json)
+account 0:   0xd8E1F6eA06B5CA8b475ecDaC8a427d4032E391f6  (/home/jacob/wanchain/pure-pq-chain/tests/.work/10_storage/keystore/UTC--2026-12-04T16-32-07--d8e1f6ea06b5ca8b475ecdac8a427d4032e391f6.json)
+psk:         /home/jacob/wanchain/pure-pq-chain/tests/.work/10_storage/psk.txt
+genesis:     /home/jacob/wanchain/pure-pq-chain/tests/.work/10_storage/genesis.json
+password:    /home/jacob/wanchain/pure-pq-chain/tests/.work/10_storage/password.txt
+[00:32:07] time=2026-12-05T00:32:07.223+08:00 level=ERROR msg=fatal err="pruned mode must keep at least 1024 blocks (0.6 hours at 2 s/block)"
+[00:32:07] PASS: pruned mode below the minimum (1024 blocks) is refused
+[00:32:07] PASS: unknown --mode is refused
+
+[00:32:07] ===== 4 validators (archive) + 1 pruned node, 2 s blocks, ~40 blocks with 10 transfers =====
+[00:32:13] PASS: chain reaches height 3
+[00:33:27] PASS: chain reaches height 40
+[00:33:27] PASS: pruned node logs its mode (90 days = 3,888,000 blocks at 2 s)
+[00:33:27] PASS: seal is pruned from committed blocks (RPC shows null) (None)
+
+[00:33:29] ===== measure validator 0's database =====
+[00:33:29] $ bash -c cd '/home/jacob/wanchain/pure-pq-chain' && go run ./tests/tools/dbstat '/home/jacob/wanchain/pure-pq-chain/tests/.work/10_storage/v0-copy'
+blocks (header+seal+txs)           41 entries        89562 bytes
+commit certificates                 1 entries        68436 bytes
+number->hash index                 41 entries         1845 bytes
+receipts                           41 entries         1979 bytes
+state trie + code + other         449 entries        52883 bytes
+tx lookup index                    10 entries          720 bytes
+validator sets                      1 entries          328 bytes
+TOTAL                                       215753 bytes
+[00:33:30] blocks category: 89562 bytes for 41 blocks incl. 10 transfers (~79350 bytes of tx bodies)
+[00:33:30] => empty block on disk ~ 249 bytes (before this optimisation: 17,030 bytes)
+[00:33:30] PASS: bytes per empty block (249 <= 400)
+
+[00:33:30] RESULT: 10_storage PASSED

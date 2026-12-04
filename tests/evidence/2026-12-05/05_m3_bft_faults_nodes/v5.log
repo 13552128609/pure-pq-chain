@@ -1,0 +1,16 @@
+time=2026-12-05T00:22:13.445+08:00 level=INFO msg="JSON-RPC listening" addr=127.0.0.1:18625
+time=2026-12-05T00:22:13.446+08:00 level=INFO msg="P2P listening" addr=127.0.0.1:31205 nodeID=0x03c7f410fa2aa93f6a315fc1f85d763ac7b1e16d trustedLinks=true
+time=2026-12-05T00:22:13.446+08:00 level=INFO msg="chain loaded" chainId=7777 head=9 hash=27c12d..91443f mode=archive oldestBlockStored=0
+time=2026-12-05T00:22:13.446+08:00 level=INFO msg="BFT validator enabled" validator=0x3838d760c0b87f6e5e204f1ae71736c88c51c544 alg=SLH-DSA-SHAKE-128f validators=7 quorum=5
+time=2026-12-05T00:22:13.726+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31204/trusted:0x680AD63d/out
+time=2026-12-05T00:22:13.741+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31202/trusted:0x59CA2922/out
+time=2026-12-05T00:22:13.754+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31201/trusted:0x1453a787/out
+time=2026-12-05T00:22:13.763+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31203/trusted:0xE66E0b50/out
+time=2026-12-05T00:22:13.843+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31200/trusted:0xf89a9649/out
+time=2026-12-05T00:22:13.905+08:00 level=INFO msg="peer connected" peer=127.0.0.1:38752/trusted:0xF446b765/in
+time=2026-12-05T00:22:14.905+08:00 level=INFO msg="committed block" number=21 hash=2108c2..32c8d0 round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:22:19.966+08:00 level=INFO msg="committed block" number=22 hash=fc5601..e6881f round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:22:24.921+08:00 level=INFO msg="committed block" number=23 hash=e8ce0c..d8afba round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:22:29.939+08:00 level=INFO msg="committed block" number=24 hash=48d566..dc9c03 round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:22:34.927+08:00 level=INFO msg="committed block" number=25 hash=df63a5..17266f round=0 txs=0 signers=5 certSize=85518
+time=2026-12-05T00:22:39.885+08:00 level=INFO msg="committed block" number=26 hash=aa8613..41d437 round=0 txs=0 signers=5 certSize=85518

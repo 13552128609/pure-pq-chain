@@ -1,0 +1,10 @@
+time=2026-12-05T00:23:08.426+08:00 level=WARN msg="validator key is not in the current validator set yet; will participate once synced to an epoch that includes it" validator=0x4709dc3f6a61dee62f087d45be23d6067f4ad822 head=0
+time=2026-12-05T00:23:08.427+08:00 level=INFO msg="JSON-RPC listening" addr=127.0.0.1:18634
+time=2026-12-05T00:23:08.427+08:00 level=INFO msg="P2P listening" addr=127.0.0.1:31304 nodeID=0xce31fba55f64159dc4f25066028f23cdedaab1b3 trustedLinks=true
+time=2026-12-05T00:23:08.427+08:00 level=INFO msg="chain loaded" chainId=7777 head=0 hash=9e31e1..71c80d mode=archive oldestBlockStored=0
+time=2026-12-05T00:23:08.427+08:00 level=INFO msg="BFT validator enabled" validator=0x4709dc3f6a61dee62f087d45be23d6067f4ad822 alg=SLH-DSA-SHAKE-128f validators=4 quorum=3
+time=2026-12-05T00:23:08.640+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31302/trusted:0xE6D9898a/out
+time=2026-12-05T00:23:08.646+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31301/trusted:0xb871d4AC/out
+time=2026-12-05T00:23:08.651+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31300/trusted:0x25140444/out
+time=2026-12-05T00:23:08.673+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31303/trusted:0x6217265C/out
+time=2026-12-05T00:23:09.867+08:00 level=INFO msg="committed block" number=12 hash=94c055..23e5dc round=0 txs=0 signers=4 certSize=68423
