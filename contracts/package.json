@@ -1,0 +1,7 @@
+{
+  "name": "pqchain-contracts",
+  "private": true,
+  "description": "Solidity contracts for PQ-Chain; build/ holds the compiled artifacts embedded in pqwallet",
+  "scripts": { "build": "node build.js" },
+  "devDependencies": { "solc": "0.8.28" }
+}

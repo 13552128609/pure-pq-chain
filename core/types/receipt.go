@@ -4,6 +4,7 @@ import (
 	"bytes"
 
 	"github.com/ethereum/go-ethereum/common"
+	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rlp"
 )
 
@@ -20,6 +21,7 @@ type Receipt struct {
 	CumulativeGasUsed uint64
 	GasUsed           uint64
 	TxHash            common.Hash
+	Logs              []*gethtypes.Log
 
 	// Derived lookup fields (not part of consensus encoding).
 	BlockHash   common.Hash     `rlp:"-"`
@@ -28,6 +30,8 @@ type Receipt struct {
 	From        common.Address  `rlp:"-"`
 	To          *common.Address `rlp:"-"`
 	GasPrice    uint64          `rlp:"-"`
+
+	ContractAddress common.Address `rlp:"-"`
 }
 
 type Receipts []*Receipt

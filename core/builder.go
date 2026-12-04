@@ -56,6 +56,7 @@ func (bc *BlockChain) BuildBlock(timestamp uint64, txs []*types.Transaction, key
 			break
 		}
 		snap := sdb.Snapshot()
+		ctx.TxIndex = len(included)
 		r, err := ApplyTransaction(ctx, sdb, header, tx, &cumGas)
 		if err != nil {
 			sdb.RevertToSnapshot(snap)

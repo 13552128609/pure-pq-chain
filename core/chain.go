@@ -9,8 +9,10 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/ethdb/pebble"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/wanchain/pure-pq-chain/core/types"
@@ -62,11 +64,12 @@ type BlockChain struct {
 	tdb     *triedb.Database
 	sdb     state.Database
 
-	mu      sync.RWMutex
-	head    *types.Block
-	vsMu    sync.Mutex
-	valsets map[uint64]*ValidatorSet // epoch -> set (cache of prefValset), guarded by vsMu
-	pending []types.ValidatorChange  // accepted changes in the head's epoch
+	mu        sync.RWMutex
+	head      *types.Block
+	evmConfig *params.ChainConfig
+	vsMu      sync.Mutex
+	valsets   map[uint64]*ValidatorSet // epoch -> set (cache of prefValset), guarded by vsMu
+	pending   []types.ValidatorChange  // accepted changes in the head's epoch
 
 	subMu sync.Mutex
 	subs  []chan ChainHeadEvent
@@ -99,6 +102,7 @@ func NewBlockChain(db ethdb.Database, g *Genesis) (*BlockChain, error) {
 		sdb:     state.NewDatabase(tdb, state.NewCodeDB(db)),
 		valsets: map[uint64]*ValidatorSet{},
 	}
+	bc.evmConfig = EVMChainConfig(bc.cfg.ChainID)
 	gjson, _ := json.Marshal(g)
 
 	headHash, _ := db.Get(keyHead)
@@ -204,10 +208,19 @@ func (bc *BlockChain) GetReceipts(blockHash common.Hash) types.Receipts {
 	if b == nil {
 		return nil
 	}
+	logIndex := uint(0)
 	for i, r := range rs {
 		tx := b.Transactions()[i]
 		r.BlockHash, r.BlockNumber, r.TxIndex = blockHash, b.Number(), uint(i)
 		r.From, r.To, r.GasPrice = tx.From(), tx.To(), tx.GasPrice().Uint64()
+		if tx.To() == nil {
+			r.ContractAddress = crypto.CreateAddress(r.From, tx.Nonce())
+		}
+		for _, l := range r.Logs {
+			l.BlockNumber, l.BlockHash, l.BlockTimestamp = b.Number(), blockHash, b.Time()
+			l.TxHash, l.TxIndex, l.Index = tx.Hash(), uint(i), logIndex
+			logIndex++
+		}
 	}
 	return rs
 }

@@ -261,11 +261,15 @@ func TestTxRejections(t *testing.T) {
 	if _, err := tx.Verify(big.NewInt(1)); err == nil {
 		t.Fatal("wrong chain id accepted")
 	}
-	// Contract creation disabled in M1.
-	cr := types.NewTx(types.TxData{ChainID: cfg.ChainID, GasPrice: gwei, Gas: 100000, Data: []byte{1}})
-	cr, _ = types.SignTx(cr, alice)
-	if err := ValidateTxStateless(cfg, cr); err == nil {
-		t.Fatal("contract creation accepted")
+	// Contract creation (M4) needs 53000 + calldata + SLH-DSA surcharge.
+	low := types.NewTx(types.TxData{ChainID: cfg.ChainID, GasPrice: gwei, Gas: 50000, Data: []byte{1}})
+	low, _ = types.SignTx(low, alice)
+	if err := ValidateTxStateless(cfg, low); err == nil {
+		t.Fatal("creation below intrinsic gas accepted")
+	}
+	cr, _ := types.SignTx(types.NewTx(types.TxData{ChainID: cfg.ChainID, GasPrice: gwei, Gas: 100000, Data: []byte{1}}), alice)
+	if err := ValidateTxStateless(cfg, cr); err != nil {
+		t.Fatalf("valid creation rejected: %v", err)
 	}
 	// Gas price under minimum.
 	cheap, _ := types.SignTx(types.NewTx(types.TxData{ChainID: cfg.ChainID, GasPrice: big.NewInt(1), Gas: IntrinsicGas(nil), To: &to}), alice)

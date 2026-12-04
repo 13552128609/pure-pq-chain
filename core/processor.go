@@ -3,32 +3,29 @@ package core
 import (
 	"errors"
 	"fmt"
+	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
+	gcore "github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/tracing"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/holiman/uint256"
 	"github.com/wanchain/pure-pq-chain/core/types"
 )
 
-// Gas schedule (M1: native transfers only).
+// Gas schedule. Execution gas follows Ethereum (Cancun) exactly; on top of
+// it every transaction pays a fixed surcharge for SLH-DSA verification.
 const (
-	TxBaseGas        = 21000 // same as Ethereum
-	SigVerifyGas     = 3000  // surcharge for SLH-DSA verification
-	TxDataZeroGas    = 4
-	TxDataNonZeroGas = 16
-	MaxBlockSize     = 4 * 1024 * 1024
+	TxBaseGas    = 21000 // same as Ethereum
+	SigVerifyGas = 3000  // surcharge for SLH-DSA verification
+	MaxBlockSize = 4 * 1024 * 1024
 )
 
-// Rules are the go-ethereum state rules we run under (EIP-158 empty-account
-// cleanup etc.). There is no PoW/PoS fork history: everything is active.
-var Rules = params.Rules{
-	IsHomestead: true, IsEIP150: true, IsEIP155: true, IsEIP158: true,
-	IsByzantium: true, IsConstantinople: true, IsPetersburg: true, IsIstanbul: true,
-	IsBerlin: true, IsLondon: true, IsMerge: true, IsShanghai: true, IsCancun: true,
-}
+// Rules are the go-ethereum fork rules we run under (Cancun, post-merge).
+var Rules = EVMChainConfig(big.NewInt(1)).Rules(big.NewInt(0), true, 0)
 
 var (
 	ErrNonceTooLow       = errors.New("nonce too low")
@@ -37,20 +34,22 @@ var (
 	ErrIntrinsicGas      = errors.New("intrinsic gas too low")
 	ErrGasPriceTooLow    = errors.New("gas price below minimum")
 	ErrGasLimitReached   = errors.New("block gas limit reached")
-	ErrContractsDisabled = errors.New("contract creation/calls not enabled yet (M1: native transfers only)")
 )
 
-// IntrinsicGas returns the minimum gas a transaction needs.
-func IntrinsicGas(data []byte) uint64 {
-	g := uint64(TxBaseGas + SigVerifyGas)
-	for _, b := range data {
-		if b == 0 {
-			g += TxDataZeroGas
-		} else {
-			g += TxDataNonZeroGas
-		}
+// TxIntrinsicGas is Ethereum's intrinsic gas (21000 / 53000 for creation,
+// calldata, init-code words) plus the SLH-DSA surcharge.
+func TxIntrinsicGas(data []byte, to *common.Address) uint64 {
+	g, err := gcore.IntrinsicGas(data, nil, nil, common.Address{}, to, new(uint256.Int), Rules)
+	if err != nil {
+		return ^uint64(0)
 	}
-	return g
+	return g + SigVerifyGas
+}
+
+// IntrinsicGas is TxIntrinsicGas for a call (non-creation) transaction.
+func IntrinsicGas(data []byte) uint64 {
+	to := common.Address{1}
+	return TxIntrinsicGas(data, &to)
 }
 
 // ValidateTxStateless runs the checks that need no state and no signature.
@@ -61,14 +60,10 @@ func ValidateTxStateless(cfg *Config, tx *types.Transaction) error {
 	if tx.ChainID().Cmp(cfg.ChainID) != 0 {
 		return types.ErrWrongChainID
 	}
-	isSys := tx.To() != nil && *tx.To() == types.ValidatorSysAddress
-	if tx.To() == nil || (tx.DataLen() > 0 && !isSys) {
-		return ErrContractsDisabled
-	}
-	if isSys && tx.Value().Sign() != 0 {
+	if to := tx.To(); to != nil && *to == types.ValidatorSysAddress && tx.Value().Sign() != 0 {
 		return errors.New("validator change must not carry value")
 	}
-	if tx.Gas() < IntrinsicGas(tx.Data()) {
+	if tx.Gas() < TxIntrinsicGas(tx.Data(), tx.To()) {
 		return ErrIntrinsicGas
 	}
 	if tx.GasPrice().Cmp(cfg.MinGasPrice) < 0 {
@@ -79,21 +74,26 @@ func ValidateTxStateless(cfg *Config, tx *types.Transaction) error {
 
 // BlockContext carries the consensus context a block executes in.
 type BlockContext struct {
-	Cfg     *Config
-	Valset  *ValidatorSet           // validator set of the block's epoch
-	Epoch   uint64                  // the block's epoch
-	Pending []types.ValidatorChange // changes accepted earlier in this epoch (appended to)
+	Cfg       *Config
+	Valset    *ValidatorSet           // validator set of the block's epoch
+	Epoch     uint64                  // the block's epoch
+	Pending   []types.ValidatorChange // changes accepted earlier in this epoch (appended to)
+	EVMConfig *params.ChainConfig
+	GetHash   func(uint64) common.Hash // for the BLOCKHASH opcode
+	TxIndex   int                      // index of the transaction being applied
 }
 
 // ApplyTransaction executes one transaction against statedb. On error the
-// state is left untouched and the transaction must not be included.
+// state is left untouched and the transaction must not be included. A
+// transaction whose EVM execution reverts IS valid: it is included with
+// status 0 and pays for its gas, as on Ethereum.
 func ApplyTransaction(ctx *BlockContext, db *state.StateDB, header *types.Header, tx *types.Transaction, cumGas *uint64) (*types.Receipt, error) {
 	cfg := ctx.Cfg
 	if err := ValidateTxStateless(cfg, tx); err != nil {
 		return nil, err
 	}
 	var change *types.ValidatorChange
-	if *tx.To() == types.ValidatorSysAddress {
+	if to := tx.To(); to != nil && *to == types.ValidatorSysAddress {
 		change = new(types.ValidatorChange)
 		if err := rlp.DecodeBytes(tx.Data(), change); err != nil {
 			return nil, fmt.Errorf("bad validator change payload: %w", err)
@@ -124,35 +124,53 @@ func ApplyTransaction(ctx *BlockContext, db *state.StateDB, header *types.Header
 
 	price := uint256.MustFromBig(tx.GasPrice())
 	value := uint256.MustFromBig(tx.Value())
-	gasUsed := IntrinsicGas(tx.Data())
+	snap := db.Snapshot()
+	receipt := &types.Receipt{TxHash: tx.Hash(), From: from, To: tx.To(), Status: types.ReceiptStatusSuccessful}
+	var gasUsed uint64
 
-	// Buy all gas up front, transfer, refund the unused part, pay the proposer.
-	buy := new(uint256.Int).Mul(price, uint256.NewInt(tx.Gas()))
-	db.SubBalance(from, buy, tracing.BalanceDecreaseGasBuy)
-	db.SetNonce(from, nonce+1, tracing.NonceChangeEoACall)
+	if change != nil {
+		// System transaction: no EVM, fixed intrinsic cost.
+		gasUsed = TxIntrinsicGas(tx.Data(), tx.To())
+		fee := new(uint256.Int).Mul(price, uint256.NewInt(gasUsed))
+		db.SubBalance(from, fee, tracing.BalanceDecreaseGasBuy)
+		db.AddBalance(header.Proposer, fee, tracing.BalanceIncreaseRewardTransactionFee)
+		db.SetNonce(from, nonce+1, tracing.NonceChangeEoACall)
+	} else {
+		// SLH-DSA surcharge, then the standard Ethereum state transition with
+		// the remaining gas. Base fee is zero, so all fees go to the proposer.
+		sur := new(uint256.Int).Mul(price, uint256.NewInt(SigVerifyGas))
+		db.SubBalance(from, sur, tracing.BalanceDecreaseGasBuy)
+		db.AddBalance(header.Proposer, sur, tracing.BalanceIncreaseRewardTransactionFee)
 
-	to := *tx.To()
-	db.SubBalance(from, value, tracing.BalanceChangeTransfer)
-	db.AddBalance(to, value, tracing.BalanceChangeTransfer)
-
-	refund := new(uint256.Int).Mul(price, uint256.NewInt(tx.Gas()-gasUsed))
-	db.AddBalance(from, refund, tracing.BalanceIncreaseGasReturn)
-	fee := new(uint256.Int).Mul(price, uint256.NewInt(gasUsed))
-	db.AddBalance(header.Proposer, fee, tracing.BalanceIncreaseRewardTransactionFee)
+		msg := &gcore.Message{
+			To: tx.To(), From: from, Nonce: tx.Nonce(), Value: value, Data: tx.Data(),
+			GasLimit: tx.Gas() - SigVerifyGas, GasPrice: price, GasFeeCap: price, GasTipCap: price,
+		}
+		db.SetTxContext(tx.Hash(), ctx.TxIndex, 0)
+		evm := newEVM(ctx, db, header)
+		evm.SetTxContext(gcore.NewEVMTxContext(msg))
+		res, err := gcore.ApplyMessage(evm, msg, gcore.NewGasPool(header.GasLimit-*cumGas))
+		if err != nil {
+			db.RevertToSnapshot(snap)
+			return nil, err
+		}
+		gasUsed = res.UsedGas + SigVerifyGas
+		if res.Failed() {
+			receipt.Status = types.ReceiptStatusFailed
+		}
+		receipt.Logs = db.GetLogs(tx.Hash(), header.Number, common.Hash{}, header.Time)
+		if tx.To() == nil {
+			receipt.ContractAddress = crypto.CreateAddress(from, tx.Nonce())
+		}
+	}
 	db.Finalise(Rules)
 	if change != nil {
 		ctx.Pending = append(ctx.Pending, *change)
 	}
-
 	*cumGas += gasUsed
-	return &types.Receipt{
-		Status:            types.ReceiptStatusSuccessful,
-		CumulativeGasUsed: *cumGas,
-		GasUsed:           gasUsed,
-		TxHash:            tx.Hash(),
-		From:              from,
-		To:                &to,
-	}, nil
+	receipt.GasUsed = gasUsed
+	receipt.CumulativeGasUsed = *cumGas
+	return receipt, nil
 }
 
 // ProcessBlock re-executes every transaction of block on db. Any invalid
@@ -169,6 +187,7 @@ func ProcessBlock(ctx *BlockContext, db *state.StateDB, block *types.Block) (typ
 			return nil, 0, fmt.Errorf("duplicate tx %s", tx.Hash())
 		}
 		seen[tx.Hash()] = true
+		ctx.TxIndex = i
 		r, err := ApplyTransaction(ctx, db, header, tx, &cumGas)
 		if err != nil {
 			return nil, 0, fmt.Errorf("tx %d (%s): %w", i, tx.Hash(), err)

@@ -157,3 +157,58 @@ func FormatCoin(v *big.Int) string {
 	frac := strings.TrimRight(fmt.Sprintf("%018s", r.String()), "0")
 	return q.String() + "." + frac
 }
+
+// CallContract runs eth_call and returns the raw result.
+func (c *Client) CallContract(ctx context.Context, from common.Address, to common.Address, data []byte) ([]byte, error) {
+	var out hexutil.Bytes
+	err := c.c.CallContext(ctx, &out, "eth_call", map[string]interface{}{
+		"from": from, "to": to, "data": hexutil.Bytes(data)}, "latest")
+	return out, err
+}
+
+// EstimateGas runs eth_estimateGas (to == nil: contract creation).
+func (c *Client) EstimateGas(ctx context.Context, from common.Address, to *common.Address, data []byte, value *big.Int) (uint64, error) {
+	args := map[string]interface{}{"from": from, "data": hexutil.Bytes(data)}
+	if to != nil {
+		args["to"] = *to
+	}
+	if value != nil {
+		args["value"] = (*hexutil.Big)(value)
+	}
+	var g hexutil.Uint64
+	err := c.c.CallContext(ctx, &g, "eth_estimateGas", args)
+	return uint64(g), err
+}
+
+// SendTx builds, signs (SLH-DSA) and submits a transaction; gas 0 = estimate
+// (+20% headroom). to == nil deploys a contract.
+func (c *Client) SendTx(ctx context.Context, key *pq.PrivateKey, to *common.Address, data []byte, value *big.Int, gas uint64) (*types.Transaction, error) {
+	chainID, err := c.ChainID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	gp, err := c.GasPrice(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if gas == 0 {
+		g, err := c.EstimateGas(ctx, key.Address(), to, data, value)
+		if err != nil {
+			return nil, err
+		}
+		gas = g + g/5
+	}
+	nonce, err := c.PendingNonce(ctx, key.Address())
+	if err != nil {
+		return nil, err
+	}
+	tx, err := types.SignTx(types.NewTx(types.TxData{ChainID: chainID, Nonce: nonce, GasPrice: gp, Gas: gas,
+		To: to, Value: value, Data: data}), key)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := c.SendTransaction(ctx, tx); err != nil {
+		return nil, err
+	}
+	return tx, nil
+}

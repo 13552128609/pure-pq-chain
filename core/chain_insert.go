@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/rlp"
@@ -90,7 +91,21 @@ func (bc *BlockChain) blockContext(n uint64) (*BlockContext, error) {
 	if bc.cfg.EpochOf(bc.head.Number()) == epoch && bc.head.Number() != 0 {
 		pending = append(pending, bc.pending...)
 	}
-	return &BlockContext{Cfg: bc.cfg, Valset: vs, Epoch: epoch, Pending: pending}, nil
+	return &BlockContext{Cfg: bc.cfg, Valset: vs, Epoch: epoch, Pending: pending,
+		EVMConfig: bc.evmConfig, GetHash: bc.getHashFn(n)}, nil
+}
+
+// getHashFn serves BLOCKHASH for the 256 most recent ancestors of block n.
+func (bc *BlockChain) getHashFn(n uint64) func(uint64) common.Hash {
+	return func(k uint64) common.Hash {
+		if k >= n || n-k > 256 {
+			return common.Hash{}
+		}
+		if b := bc.GetBlockByNumber(k); b != nil {
+			return b.Hash()
+		}
+		return common.Hash{}
+	}
 }
 
 // ---------------------------------------------------------------- certificates

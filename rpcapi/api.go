@@ -4,11 +4,16 @@ package rpcapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	gethtypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/wanchain/pure-pq-chain/consensus"
 	"github.com/wanchain/pure-pq-chain/core"
@@ -100,9 +105,149 @@ func (api *EthAPI) GetTransactionCount(addr common.Address, n rpc.BlockNumber) (
 	return hexutil.Uint64(st.GetNonce(addr)), nil
 }
 
-// GetCode always returns empty code until the EVM lands (M4).
-func (api *EthAPI) GetCode(addr common.Address, n rpc.BlockNumber) hexutil.Bytes {
-	return hexutil.Bytes{}
+func (api *EthAPI) GetCode(addr common.Address, n rpc.BlockNumber) (hexutil.Bytes, error) {
+	b, err := api.blockAt(n)
+	if err != nil {
+		return nil, err
+	}
+	code, err := api.b.Chain.GetCode(addr, b)
+	return code, err
+}
+
+func (api *EthAPI) GetStorageAt(addr common.Address, key common.Hash, n rpc.BlockNumber) (hexutil.Bytes, error) {
+	b, err := api.blockAt(n)
+	if err != nil {
+		return nil, err
+	}
+	v, err := api.b.Chain.GetStorageAt(addr, key, b)
+	return v[:], err
+}
+
+// CallArgs mirrors Ethereum's transaction call object.
+type CallArgs struct {
+	From     *common.Address `json:"from"`
+	To       *common.Address `json:"to"`
+	Gas      *hexutil.Uint64 `json:"gas"`
+	GasPrice *hexutil.Big    `json:"gasPrice"`
+	Value    *hexutil.Big    `json:"value"`
+	Data     *hexutil.Bytes  `json:"data"`
+	Input    *hexutil.Bytes  `json:"input"`
+}
+
+func (a CallArgs) msg() core.CallMsg {
+	m := core.CallMsg{To: a.To}
+	if a.From != nil {
+		m.From = *a.From
+	}
+	if a.Gas != nil {
+		m.Gas = uint64(*a.Gas)
+	}
+	if a.Value != nil {
+		m.Value = (*big.Int)(a.Value)
+	}
+	if a.Input != nil {
+		m.Data = *a.Input
+	} else if a.Data != nil {
+		m.Data = *a.Data
+	}
+	return m
+}
+
+// revertError carries revert data the way go-ethereum clients expect.
+type revertError struct {
+	msg  string
+	data string
+}
+
+func (e *revertError) Error() string          { return e.msg }
+func (e *revertError) ErrorCode() int         { return 3 }
+func (e *revertError) ErrorData() interface{} { return e.data }
+
+func (api *EthAPI) Call(args CallArgs, n *rpc.BlockNumber) (hexutil.Bytes, error) {
+	bn := rpc.LatestBlockNumber
+	if n != nil {
+		bn = *n
+	}
+	b, err := api.blockAt(bn)
+	if err != nil {
+		return nil, err
+	}
+	res, err := api.b.Chain.Call(args.msg(), b)
+	if err != nil {
+		return nil, err
+	}
+	if res.Err != nil {
+		if errors.Is(res.Err, vm.ErrExecutionReverted) {
+			msg := "execution reverted"
+			if reason, e := abi.UnpackRevert(res.Return); e == nil {
+				msg += ": " + reason
+			}
+			return nil, &revertError{msg: msg, data: hexutil.Encode(res.Return)}
+		}
+		return nil, res.Err
+	}
+	return res.Return, nil
+}
+
+func (api *EthAPI) EstimateGas(args CallArgs, n *rpc.BlockNumber) (hexutil.Uint64, error) {
+	g, err := api.b.Chain.EstimateGas(args.msg())
+	return hexutil.Uint64(g), err
+}
+
+// FilterArgs is the eth_getLogs filter object.
+type FilterArgs struct {
+	FromBlock *rpc.BlockNumber  `json:"fromBlock"`
+	ToBlock   *rpc.BlockNumber  `json:"toBlock"`
+	BlockHash *common.Hash      `json:"blockHash"`
+	Address   json.RawMessage   `json:"address"`
+	Topics    []json.RawMessage `json:"topics"`
+}
+
+func (api *EthAPI) resolve(n *rpc.BlockNumber, def uint64) uint64 {
+	if n == nil || *n < 0 {
+		return def
+	}
+	return uint64(*n)
+}
+
+func (api *EthAPI) GetLogs(f FilterArgs) ([]*gethtypes.Log, error) {
+	head := api.b.Chain.CurrentBlock().Number()
+	q := core.FilterQuery{From: api.resolve(f.FromBlock, head), To: api.resolve(f.ToBlock, head)}
+	if f.BlockHash != nil {
+		b := api.b.Chain.GetBlockByHash(*f.BlockHash)
+		if b == nil {
+			return nil, errors.New("unknown block")
+		}
+		q.From, q.To = b.Number(), b.Number()
+	}
+	if q.To > head {
+		q.To = head
+	}
+	if len(f.Address) > 0 && string(f.Address) != "null" {
+		var one common.Address
+		if json.Unmarshal(f.Address, &one) == nil {
+			q.Addresses = []common.Address{one}
+		} else if err := json.Unmarshal(f.Address, &q.Addresses); err != nil {
+			return nil, errors.New("invalid address filter")
+		}
+	}
+	for _, raw := range f.Topics {
+		var set []common.Hash
+		if len(raw) > 0 && string(raw) != "null" {
+			var one common.Hash
+			if json.Unmarshal(raw, &one) == nil {
+				set = []common.Hash{one}
+			} else if err := json.Unmarshal(raw, &set); err != nil {
+				return nil, errors.New("invalid topic filter")
+			}
+		}
+		q.Topics = append(q.Topics, set)
+	}
+	logs, err := api.b.Chain.GetLogs(q)
+	if logs == nil {
+		logs = []*gethtypes.Log{}
+	}
+	return logs, err
 }
 
 func (api *EthAPI) SendRawTransaction(ctx context.Context, raw hexutil.Bytes) (common.Hash, error) {
@@ -158,9 +303,9 @@ func (api *EthAPI) GetTransactionReceipt(h common.Hash) map[string]interface{} {
 		"cumulativeGasUsed": hexutil.Uint64(r.CumulativeGasUsed),
 		"effectiveGasPrice": hexutil.Uint64(r.GasPrice),
 		"status":            hexutil.Uint64(r.Status),
-		"contractAddress":   nil,
-		"logs":              []interface{}{},
-		"logsBloom":         hexutil.Bytes(make([]byte, 256)),
+		"contractAddress":   contractAddr(r),
+		"logs":              logsOrEmpty(r.Logs),
+		"logsBloom":         gethtypes.CreateBloom(&gethtypes.Receipt{Logs: r.Logs}),
 		"type":              hexutil.Uint64(0),
 	}
 }
@@ -234,3 +379,17 @@ func (api *NetAPI) Version() string {
 type Web3API struct{}
 
 func (Web3API) ClientVersion() string { return ClientVersion }
+
+func contractAddr(r *types.Receipt) interface{} {
+	if r.ContractAddress == (common.Address{}) {
+		return nil
+	}
+	return r.ContractAddress
+}
+
+func logsOrEmpty(l []*gethtypes.Log) []*gethtypes.Log {
+	if l == nil {
+		return []*gethtypes.Log{}
+	}
+	return l
+}

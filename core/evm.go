@@ -1,0 +1,119 @@
+package core
+
+import (
+	"math/big"
+
+	"github.com/ethereum/go-ethereum/common"
+	gcore "github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/params"
+	"github.com/wanchain/pure-pq-chain/core/types"
+	"github.com/wanchain/pure-pq-chain/crypto/pq"
+)
+
+// EVMChainConfig is the go-ethereum fork configuration we execute under:
+// everything up to Cancun is active from genesis; later forks (Prague's
+// EIP-7702 delegations etc.) are deliberately not enabled.
+func EVMChainConfig(chainID *big.Int) *params.ChainConfig {
+	zero := uint64(0)
+	return &params.ChainConfig{
+		ChainID:                 new(big.Int).Set(chainID),
+		HomesteadBlock:          big.NewInt(0),
+		EIP150Block:             big.NewInt(0),
+		EIP155Block:             big.NewInt(0),
+		EIP158Block:             big.NewInt(0),
+		ByzantiumBlock:          big.NewInt(0),
+		ConstantinopleBlock:     big.NewInt(0),
+		PetersburgBlock:         big.NewInt(0),
+		IstanbulBlock:           big.NewInt(0),
+		MuirGlacierBlock:        big.NewInt(0),
+		BerlinBlock:             big.NewInt(0),
+		LondonBlock:             big.NewInt(0),
+		ArrowGlacierBlock:       big.NewInt(0),
+		GrayGlacierBlock:        big.NewInt(0),
+		MergeNetsplitBlock:      big.NewInt(0),
+		TerminalTotalDifficulty: big.NewInt(0),
+		ShanghaiTime:            &zero,
+		CancunTime:              &zero,
+		BlobScheduleConfig:      &params.BlobScheduleConfig{Cancun: params.DefaultCancunBlobConfig},
+	}
+}
+
+// SLHDSAVerifyAddress is the precompile that lets contracts verify SLH-DSA
+// signatures (the post-quantum replacement for ecrecover).
+var SLHDSAVerifyAddress = common.HexToAddress("0x0000000000000000000000000000000000000901")
+
+// DomainEVM is the FIPS 205 context string used by the precompile, so a
+// signature made for a contract can never be replayed as a transaction or
+// block signature (and vice versa).
+const DomainEVM = "PQCHAIN/EVM/v1"
+
+// slhdsaVerify implements the precompile.
+//
+// Input:  alg (1 byte) || message (32 bytes) || public key || signature
+// Output: 32-byte word, 1 if the signature is valid, 0 otherwise.
+type slhdsaVerify struct{}
+
+func (slhdsaVerify) Name() string { return "SLHDSA_VERIFY" }
+
+func (slhdsaVerify) RequiredGas(input []byte) uint64 {
+	if len(input) > 0 && pq.Alg(input[0]) == pq.AlgSLHDSASHAKE128f {
+		return 100_000 // ~3.8 ms verify
+	}
+	return 40_000 // 128s: ~1.4 ms verify (ecrecover: 3000 gas for ~0.05 ms)
+}
+
+func (slhdsaVerify) Run(input []byte) ([]byte, error) {
+	out := make([]byte, 32)
+	if len(input) < 33 {
+		return out, nil
+	}
+	alg := pq.Alg(input[0])
+	if !alg.Valid() || len(input) != 33+alg.PublicKeySize()+alg.SignatureSize() {
+		return out, nil
+	}
+	msg := input[1:33]
+	pub := pq.PublicKey{Alg: alg, Bytes: input[33 : 33+alg.PublicKeySize()]}
+	sig := input[33+alg.PublicKeySize():]
+	if pq.Verify(pub, DomainEVM, msg, sig) {
+		out[31] = 1
+	}
+	return out, nil
+}
+
+// Precompiles returns the active precompile set: Cancun's set WITHOUT
+// ecrecover (0x01, secp256k1 is quantum-broken; calls to it now return
+// empty data so Solidity's ecrecover yields address(0)), plus SLH-DSA verify.
+func Precompiles() vm.PrecompiledContracts {
+	out := vm.PrecompiledContracts{}
+	for a, c := range vm.PrecompiledContractsCancun {
+		out[a] = c
+	}
+	delete(out, common.BytesToAddress([]byte{0x01}))
+	out[SLHDSAVerifyAddress] = slhdsaVerify{}
+	return out
+}
+
+// newEVM builds an EVM for a block.
+func newEVM(ctx *BlockContext, db vm.StateDB, h *types.Header) *vm.EVM {
+	random := h.ParentHash // PREVRANDAO: deterministic, NOT a randomness source
+	bctx := vm.BlockContext{
+		CanTransfer: gcore.CanTransfer,
+		Transfer:    gcore.Transfer,
+		GetHash:     ctx.GetHash,
+		Coinbase:    h.Proposer,
+		GasLimit:    h.GasLimit,
+		BlockNumber: new(big.Int).SetUint64(h.Number),
+		Time:        h.Time,
+		Difficulty:  new(big.Int),
+		BaseFee:     new(big.Int), // no base fee: the whole gas price goes to the proposer
+		BlobBaseFee: big.NewInt(1),
+		Random:      &random,
+	}
+	if bctx.GetHash == nil {
+		bctx.GetHash = func(uint64) common.Hash { return common.Hash{} }
+	}
+	evm := vm.NewEVM(bctx, db, ctx.EVMConfig, vm.Config{})
+	evm.SetPrecompiles(Precompiles())
+	return evm
+}

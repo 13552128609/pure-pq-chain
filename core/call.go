@@ -1,0 +1,213 @@
+package core
+
+import (
+	"errors"
+	"fmt"
+	"math/big"
+
+	"github.com/ethereum/go-ethereum/accounts/abi"
+	"github.com/ethereum/go-ethereum/common"
+	gcore "github.com/ethereum/go-ethereum/core"
+	gethtypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/holiman/uint256"
+	"github.com/wanchain/pure-pq-chain/core/types"
+)
+
+// CallMsg is a read-only message for eth_call / eth_estimateGas.
+type CallMsg struct {
+	From  common.Address
+	To    *common.Address
+	Gas   uint64 // 0 = block gas limit
+	Value *big.Int
+	Data  []byte
+}
+
+// CallResult is the outcome of a simulated message.
+type CallResult struct {
+	Return  []byte
+	GasUsed uint64 // including the SLH-DSA surcharge, as a real tx would pay
+	Err     error  // EVM error (e.g. execution reverted); Return holds revert data
+}
+
+// Call simulates msg on top of block b's state without changing anything.
+// Gas is free (price 0) so the caller needs no balance for fees.
+func (bc *BlockChain) Call(msg CallMsg, b *types.Block) (*CallResult, error) {
+	if b == nil {
+		b = bc.CurrentBlock()
+	}
+	sdb, err := bc.StateAt(b.StateRoot())
+	if err != nil {
+		return nil, err
+	}
+	bc.mu.RLock()
+	ctx, err := bc.blockContext(b.Number() + 1)
+	bc.mu.RUnlock()
+	if err != nil {
+		// A historical block in an older epoch: the EVM does not need the set.
+		ctx = &BlockContext{Cfg: bc.cfg, EVMConfig: bc.evmConfig, GetHash: bc.getHashFn(b.Number() + 1)}
+	}
+	h := b.Header()
+	header := &types.Header{ParentHash: b.Hash(), Number: h.Number + 1, Time: h.Time + bc.cfg.BlockPeriod,
+		Proposer: h.Proposer, GasLimit: h.GasLimit}
+	gas := msg.Gas
+	if gas == 0 || gas > h.GasLimit {
+		gas = h.GasLimit
+	}
+	if gas <= SigVerifyGas {
+		return nil, ErrIntrinsicGas
+	}
+	value := new(uint256.Int)
+	if msg.Value != nil {
+		var overflow bool
+		if value, overflow = uint256.FromBig(msg.Value); overflow {
+			return nil, errors.New("value overflow")
+		}
+	}
+	zero := new(uint256.Int)
+	m := &gcore.Message{To: msg.To, From: msg.From, Nonce: sdb.GetNonce(msg.From), Value: value, Data: msg.Data,
+		GasLimit: gas - SigVerifyGas, GasPrice: zero, GasFeeCap: zero, GasTipCap: zero}
+	evm := newEVM(ctx, sdb, header)
+	evm.SetTxContext(gcore.NewEVMTxContext(m))
+	res, err := gcore.ApplyMessage(evm, m, gcore.NewGasPool(gas))
+	if err != nil {
+		return nil, err
+	}
+	out := &CallResult{GasUsed: res.UsedGas + SigVerifyGas, Err: res.Err}
+	if res.Err != nil {
+		out.Return = res.Revert()
+	} else {
+		out.Return = res.Return()
+	}
+	return out, nil
+}
+
+// EstimateGas binary-searches the smallest gas limit with which msg succeeds.
+func (bc *BlockChain) EstimateGas(msg CallMsg) (uint64, error) {
+	head := bc.CurrentBlock()
+	hi := head.Header().GasLimit
+	if msg.Gas != 0 && msg.Gas < hi {
+		hi = msg.Gas
+	}
+	msg.Gas = hi
+	res, err := bc.Call(msg, head)
+	if err != nil {
+		return 0, err
+	}
+	if res.Err != nil {
+		if errors.Is(res.Err, vm.ErrExecutionReverted) {
+			return 0, fmt.Errorf("execution reverted: %s", revertReason(res.Return))
+		}
+		return 0, res.Err
+	}
+	lo := res.GasUsed - 1
+	if base := TxIntrinsicGas(msg.Data, msg.To); lo < base-1 {
+		lo = base - 1
+	}
+	for lo+1 < hi {
+		mid := (lo + hi) / 2
+		msg.Gas = mid
+		r, err := bc.Call(msg, head)
+		if err != nil || r.Err != nil {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	return hi, nil
+}
+
+func revertReason(data []byte) string {
+	if reason, err := abiUnpackRevert(data); err == nil {
+		return reason
+	}
+	return fmt.Sprintf("0x%x", data)
+}
+
+// GetCode / GetStorageAt read contract state at a block.
+func (bc *BlockChain) GetCode(addr common.Address, b *types.Block) ([]byte, error) {
+	sdb, err := bc.StateAt(b.StateRoot())
+	if err != nil {
+		return nil, err
+	}
+	return sdb.GetCode(addr), nil
+}
+
+func (bc *BlockChain) GetStorageAt(addr common.Address, key common.Hash, b *types.Block) (common.Hash, error) {
+	sdb, err := bc.StateAt(b.StateRoot())
+	if err != nil {
+		return common.Hash{}, err
+	}
+	return sdb.GetState(addr, key), nil
+}
+
+// FilterQuery selects logs (eth_getLogs).
+type FilterQuery struct {
+	From, To  uint64
+	Addresses []common.Address
+	Topics    [][]common.Hash // per position: any-of; empty = wildcard
+}
+
+// MaxLogRange bounds a single eth_getLogs scan.
+const MaxLogRange = 10000
+
+// GetLogs scans receipts in [From, To] for matching logs.
+func (bc *BlockChain) GetLogs(q FilterQuery) ([]*gethtypes.Log, error) {
+	if q.To < q.From {
+		return nil, errors.New("invalid block range")
+	}
+	if q.To-q.From > MaxLogRange {
+		return nil, fmt.Errorf("block range too large (max %d)", MaxLogRange)
+	}
+	var out []*gethtypes.Log
+	for n := q.From; n <= q.To; n++ {
+		b := bc.GetBlockByNumber(n)
+		if b == nil {
+			break
+		}
+		for _, r := range bc.GetReceipts(b.Hash()) {
+			for _, l := range r.Logs {
+				if matchLog(l, q) {
+					out = append(out, l)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+func matchLog(l *gethtypes.Log, q FilterQuery) bool {
+	if len(q.Addresses) > 0 {
+		ok := false
+		for _, a := range q.Addresses {
+			if a == l.Address {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	if len(q.Topics) > len(l.Topics) {
+		return false
+	}
+	for i, set := range q.Topics {
+		if len(set) == 0 {
+			continue
+		}
+		ok := false
+		for _, t := range set {
+			if t == l.Topics[i] {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func abiUnpackRevert(data []byte) (string, error) { return abi.UnpackRevert(data) }

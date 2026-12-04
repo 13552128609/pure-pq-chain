@@ -33,6 +33,14 @@ Commands:
   receipt   show a transaction receipt             --rpc URL TXHASH
   info      show chain info                        --rpc URL
   devnet    generate validator/user keys + genesis --out DIR [--validators N] [--accounts M] [--chainid ID] [--period S]
+  deploy    deploy a solc artifact                --artifact X.json [--args '["a",1]'] --key FILE
+  token     ERC-20 tokens:
+              token deploy   --name N --symbol S --supply 1000000 --key FILE
+              token factory  --key FILE                       (deploy a TokenFactory)
+              token create   --factory ADDR --name N --symbol S --supply 1000 --key FILE
+              token transfer --token ADDR --to ADDR --amount 1.5 --key FILE
+              token balance  --token ADDR HOLDER
+              token info     --token ADDR
   nodekey   create a P2P node identity key         --out FILE
   psk       create a P2P pre-shared key            --out FILE
   valset-propose  propose adding/removing a validator  --rpc URL --op add --key NEWVAL.json --node-id ID | --op remove --address ADDR
@@ -52,6 +60,7 @@ func main() {
 		"new": cmdNew, "address": cmdAddress, "balance": cmdBalance, "transfer": cmdTransfer,
 		"receipt": cmdReceipt, "info": cmdInfo, "devnet": cmdDevnet,
 		"nodekey": cmdNodeKey, "psk": cmdPSK,
+		"deploy": cmdDeploy, "token": cmdToken,
 		"valset-propose": cmdValsetPropose, "valset-sign": cmdValsetSign, "valset-submit": cmdValsetSubmit,
 	}
 	f, ok := cmds[os.Args[1]]
