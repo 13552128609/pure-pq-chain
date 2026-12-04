@@ -101,7 +101,7 @@ func newEVM(ctx *BlockContext, db vm.StateDB, h *types.Header) *vm.EVM {
 		CanTransfer: gcore.CanTransfer,
 		Transfer:    gcore.Transfer,
 		GetHash:     ctx.GetHash,
-		Coinbase:    h.Proposer,
+		Coinbase:    types.FeePoolAddress, // fees go to the pool; the proposer's cut is paid in finalizeBlock
 		GasLimit:    h.GasLimit,
 		BlockNumber: new(big.Int).SetUint64(h.Number),
 		Time:        h.Time,

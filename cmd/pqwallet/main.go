@@ -41,6 +41,8 @@ Commands:
               token transfer --token ADDR --to ADDR --amount 1.5 --key FILE
               token balance  --token ADDR HOLDER
               token info     --token ADDR
+  validator-status  bonds, jail, participation, rewards  --rpc URL
+  evidence-submit   submit double-sign evidence          --rpc URL --file evidence.json --key FUNDED.json
   nodekey   create a P2P node identity key         --out FILE
   psk       create a P2P pre-shared key            --out FILE
   valset-propose  propose adding/removing a validator  --rpc URL --op add --key NEWVAL.json --node-id ID | --op remove --address ADDR
@@ -61,6 +63,7 @@ func main() {
 		"receipt": cmdReceipt, "info": cmdInfo, "devnet": cmdDevnet,
 		"nodekey": cmdNodeKey, "psk": cmdPSK,
 		"deploy": cmdDeploy, "token": cmdToken,
+		"validator-status": cmdValidatorStatus, "evidence-submit": cmdEvidenceSubmit,
 		"valset-propose": cmdValsetPropose, "valset-sign": cmdValsetSign, "valset-submit": cmdValsetSubmit,
 	}
 	f, ok := cmds[os.Args[1]]
@@ -286,7 +289,17 @@ func cmdDevnet(args []string) error {
 	chainID := fs.Uint64("chainid", 7777, "chain id")
 	period := fs.Uint64("period", 5, "block period in seconds")
 	epoch := fs.Uint64("epoch", core.DefaultEpochLength, "epoch length in blocks (validator changes apply at epoch ends)")
+	bondS := fs.String("bond", "0", "validator bond in PQC (minted for genesis validators; required to add one)")
+	rewardS := fs.String("epoch-reward", "0", "PQC minted into the reward pool each epoch")
 	fs.Parse(args)
+	bond, err := parseCoinOrZero(*bondS)
+	if err != nil {
+		return fmt.Errorf("--bond: %w", err)
+	}
+	epochReward, err := parseCoinOrZero(*rewardS)
+	if err != nil {
+		return fmt.Errorf("--epoch-reward: %w", err)
+	}
 	if _, err := os.Stat(filepath.Join(*out, "genesis.json")); err == nil {
 		return fmt.Errorf("%s already contains a genesis.json", *out)
 	}
@@ -303,6 +316,9 @@ func cmdDevnet(args []string) error {
 		ChainID: *chainID, Timestamp: uint64(time.Now().Unix()), GasLimit: 30_000_000, BlockPeriod: *period, EpochLength: *epoch,
 		MinGasPrice: (*math.HexOrDecimal256)(big.NewInt(1e9)),
 		Alloc:       map[common.Address]core.GenesisAccount{},
+	}
+	if bond.Sign() > 0 || epochReward.Sign() > 0 {
+		g.Rewards = &core.RewardParams{ValidatorBond: (*math.HexOrDecimal256)(bond), EpochReward: (*math.HexOrDecimal256)(epochReward)}
 	}
 	for i := 0; i < *nVal; i++ {
 		k, err := pq.GenerateKey(pq.AlgSLHDSASHAKE128f)
@@ -390,4 +406,11 @@ func cmdPSK(args []string) error {
 	}
 	fmt.Println("psk written to", *out, "- distribute it to trusted nodes out of band")
 	return nil
+}
+
+func parseCoinOrZero(s string) (*big.Int, error) {
+	if s == "" || s == "0" {
+		return new(big.Int), nil
+	}
+	return client.ParseCoin(s)
 }

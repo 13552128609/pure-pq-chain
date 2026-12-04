@@ -40,6 +40,20 @@ func (bc *BlockChain) BuildBlock(timestamp uint64, txs []*types.Transaction, key
 
 		ValidatorsHash: ctx.Valset.Hash(),
 	}
+	// Reward participation: who signed the parent's commit certificate.
+	var lastCommit *types.CommitCert
+	if parent.Number() > 0 {
+		lastCommit = bc.GetCommitCert(parent.Number())
+		ps, err := bc.ValidatorSetAt(parent.Number())
+		if err != nil {
+			return nil, err
+		}
+		if lastCommit == nil {
+			return nil, errors.New("no commit certificate for the head block")
+		}
+		header.ParentSigners = types.SignerBitmap(lastCommit, ps.Size())
+	}
+	feesBefore := sdb.GetBalance(types.FeePoolAddress).ToBig()
 	var (
 		included types.Transactions
 		receipts types.Receipts
@@ -71,8 +85,11 @@ func (bc *BlockChain) BuildBlock(timestamp uint64, txs []*types.Transaction, key
 	}
 	header.GasUsed = cumGas
 	header.ReceiptRoot = types.DeriveRoot(receipts)
+	if err := finalizeBlock(ctx, sdb, header, feesBefore); err != nil {
+		return nil, err
+	}
 	header.StateRoot = sdb.IntermediateRoot(Rules)
-	block, err := types.SealBlock(types.NewBlock(header, included), key)
+	block, err := types.SealBlock(types.NewBlock(header, included).WithLastCommit(lastCommit), key)
 	if err != nil {
 		return nil, err
 	}

@@ -69,6 +69,7 @@ type Genesis struct {
 	EpochLength uint64                            `json:"epochLength"` // blocks; validator changes apply at epoch boundaries
 	MinGasPrice *math.HexOrDecimal256             `json:"minGasPrice"`
 	Validators  []Validator                       `json:"validators"`
+	Rewards     *RewardParams                     `json:"rewards,omitempty"`
 	Alloc       map[common.Address]GenesisAccount `json:"alloc"`
 	ExtraData   string                            `json:"extraData,omitempty"`
 }
@@ -79,6 +80,55 @@ type Config struct {
 	BlockPeriod uint64
 	EpochLength uint64
 	MinGasPrice *big.Int
+	Rewards     RewardConfig
+}
+
+// RewardParams configures the validator incentive scheme (genesis JSON).
+// Basis points (bps): 10000 = 100%. Omitted fields take the defaults below.
+type RewardParams struct {
+	ProposerShareBps     *uint64               `json:"proposerShareBps,omitempty"`     // proposer's cut of each block's fees (default 1000 = 10%)
+	ProposerBonusBps     *uint64               `json:"proposerBonusBps,omitempty"`     // extra cut scaled by signatures included (default 500 = 5%)
+	EpochReward          *math.HexOrDecimal256 `json:"epochReward,omitempty"`          // newly minted per epoch into the pool (default 0)
+	ValidatorBond        *math.HexOrDecimal256 `json:"validatorBond,omitempty"`        // bond per validator (default 0 = no bond)
+	SlashBps             *uint64               `json:"slashBps,omitempty"`             // bond share burned on double-sign (default 1000 = 10%)
+	MinParticipationBps  *uint64               `json:"minParticipationBps,omitempty"`  // below this an epoch's reward is forfeited (default 9500)
+	InactiveBps          *uint64               `json:"inactiveBps,omitempty"`          // below this the validator is flagged inactive (default 5000)
+	JailEpochs           *uint64               `json:"jailEpochs,omitempty"`           // epochs without rewards after a double-sign (default 1)
+	EvidenceMaxAgeEpochs *uint64               `json:"evidenceMaxAgeEpochs,omitempty"` // how old evidence may be (default 2)
+}
+
+// RewardConfig is RewardParams with defaults applied.
+type RewardConfig struct {
+	ProposerShareBps, ProposerBonusBps, SlashBps, MinParticipationBps, InactiveBps uint64
+	JailEpochs, EvidenceMaxAgeEpochs                                               uint64
+	EpochReward, ValidatorBond                                                     *big.Int
+}
+
+func (p *RewardParams) resolve() RewardConfig {
+	c := RewardConfig{ProposerShareBps: 1000, ProposerBonusBps: 500, SlashBps: 1000, MinParticipationBps: 9500,
+		InactiveBps: 5000, JailEpochs: 1, EvidenceMaxAgeEpochs: 2, EpochReward: new(big.Int), ValidatorBond: new(big.Int)}
+	if p == nil {
+		return c
+	}
+	set := func(dst *uint64, v *uint64) {
+		if v != nil {
+			*dst = *v
+		}
+	}
+	set(&c.ProposerShareBps, p.ProposerShareBps)
+	set(&c.ProposerBonusBps, p.ProposerBonusBps)
+	set(&c.SlashBps, p.SlashBps)
+	set(&c.MinParticipationBps, p.MinParticipationBps)
+	set(&c.InactiveBps, p.InactiveBps)
+	set(&c.JailEpochs, p.JailEpochs)
+	set(&c.EvidenceMaxAgeEpochs, p.EvidenceMaxAgeEpochs)
+	if p.EpochReward != nil {
+		c.EpochReward = new(big.Int).Set((*big.Int)(p.EpochReward))
+	}
+	if p.ValidatorBond != nil {
+		c.ValidatorBond = new(big.Int).Set((*big.Int)(p.ValidatorBond))
+	}
+	return c
 }
 
 // DefaultEpochLength is one day of 5-second blocks.
@@ -174,6 +224,7 @@ func (g *Genesis) Config() *Config {
 	if g.MinGasPrice != nil {
 		c.MinGasPrice = (*big.Int)(g.MinGasPrice)
 	}
+	c.Rewards = g.Rewards.resolve()
 	return c
 }
 
@@ -188,6 +239,17 @@ func (g *Genesis) ToBlock(db *state.StateDB) (*types.Block, error) {
 			return nil, fmt.Errorf("genesis: balance overflow for %s", addr)
 		}
 		db.AddBalance(addr, bal, tracing.BalanceIncreaseGenesisBalance)
+	}
+	// System accounts get nonce 1 so EIP-161 never deletes them as empty.
+	for _, a := range []common.Address{types.FeePoolAddress, types.BondAddress, types.RewardsAddress, types.EvidenceAddress} {
+		db.SetNonce(a, 1, tracing.NonceChangeGenesis)
+	}
+	// Genesis validators' bonds are minted into the bond account.
+	if bond := g.Config().Rewards.ValidatorBond; bond.Sign() > 0 {
+		for _, v := range g.Validators {
+			addBond(db, v.Address, bond)
+			db.AddBalance(types.BondAddress, uint256.MustFromBig(bond), tracing.BalanceIncreaseGenesisBalance)
+		}
 	}
 	root, err := db.Commit(Rules, 0)
 	if err != nil {

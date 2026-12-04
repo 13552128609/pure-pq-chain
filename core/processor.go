@@ -60,8 +60,8 @@ func ValidateTxStateless(cfg *Config, tx *types.Transaction) error {
 	if tx.ChainID().Cmp(cfg.ChainID) != 0 {
 		return types.ErrWrongChainID
 	}
-	if to := tx.To(); to != nil && *to == types.ValidatorSysAddress && tx.Value().Sign() != 0 {
-		return errors.New("validator change must not carry value")
+	if to := tx.To(); to != nil && *to == types.EvidenceAddress && tx.Value().Sign() != 0 {
+		return errors.New("evidence must not carry value")
 	}
 	if tx.Gas() < TxIntrinsicGas(tx.Data(), tx.To()) {
 		return ErrIntrinsicGas
@@ -81,6 +81,8 @@ type BlockContext struct {
 	EVMConfig *params.ChainConfig
 	GetHash   func(uint64) common.Hash // for the BLOCKHASH opcode
 	TxIndex   int                      // index of the transaction being applied
+
+	ValsetOfEpoch func(uint64) (*ValidatorSet, error) // validator set of any known epoch
 }
 
 // ApplyTransaction executes one transaction against statedb. On error the
@@ -93,6 +95,7 @@ func ApplyTransaction(ctx *BlockContext, db *state.StateDB, header *types.Header
 		return nil, err
 	}
 	var change *types.ValidatorChange
+	var evidence *types.DoubleSignEvidence
 	if to := tx.To(); to != nil && *to == types.ValidatorSysAddress {
 		change = new(types.ValidatorChange)
 		if err := rlp.DecodeBytes(tx.Data(), change); err != nil {
@@ -100,6 +103,19 @@ func ApplyTransaction(ctx *BlockContext, db *state.StateDB, header *types.Header
 		}
 		if err := ctx.Valset.VerifyChange(cfg.ChainID, ctx.Epoch, change, ctx.Pending); err != nil {
 			return nil, err
+		}
+		// Adding a validator deposits its bond with the change; removals carry no value.
+		bond := cfg.Rewards.ValidatorBond
+		switch {
+		case change.Op == types.ValsetAdd && tx.Value().Cmp(bond) < 0:
+			return nil, fmt.Errorf("validator add must deposit a bond of at least %s wei", bond)
+		case change.Op == types.ValsetRemove && tx.Value().Sign() != 0:
+			return nil, errors.New("validator removal must not carry value")
+		}
+	} else if to != nil && *to == types.EvidenceAddress {
+		evidence = new(types.DoubleSignEvidence)
+		if err := rlp.DecodeBytes(tx.Data(), evidence); err != nil {
+			return nil, fmt.Errorf("bad evidence payload: %w", err)
 		}
 	}
 	if *cumGas+tx.Gas() > header.GasLimit {
@@ -128,19 +144,30 @@ func ApplyTransaction(ctx *BlockContext, db *state.StateDB, header *types.Header
 	receipt := &types.Receipt{TxHash: tx.Hash(), From: from, To: tx.To(), Status: types.ReceiptStatusSuccessful}
 	var gasUsed uint64
 
-	if change != nil {
+	if change != nil || evidence != nil {
 		// System transaction: no EVM, fixed intrinsic cost.
+		if evidence != nil {
+			if err := applyEvidence(ctx, db, header, evidence); err != nil {
+				db.RevertToSnapshot(snap)
+				return nil, err
+			}
+		}
 		gasUsed = TxIntrinsicGas(tx.Data(), tx.To())
 		fee := new(uint256.Int).Mul(price, uint256.NewInt(gasUsed))
 		db.SubBalance(from, fee, tracing.BalanceDecreaseGasBuy)
-		db.AddBalance(header.Proposer, fee, tracing.BalanceIncreaseRewardTransactionFee)
+		db.AddBalance(types.FeePoolAddress, fee, tracing.BalanceIncreaseRewardTransactionFee)
 		db.SetNonce(from, nonce+1, tracing.NonceChangeEoACall)
+		if change != nil && value.Sign() > 0 {
+			db.SubBalance(from, value, tracing.BalanceChangeTransfer)
+			db.AddBalance(types.BondAddress, value, tracing.BalanceChangeTransfer)
+			addBond(db, change.Validator.Address, value.ToBig())
+		}
 	} else {
 		// SLH-DSA surcharge, then the standard Ethereum state transition with
 		// the remaining gas. Base fee is zero, so all fees go to the proposer.
 		sur := new(uint256.Int).Mul(price, uint256.NewInt(SigVerifyGas))
 		db.SubBalance(from, sur, tracing.BalanceDecreaseGasBuy)
-		db.AddBalance(header.Proposer, sur, tracing.BalanceIncreaseRewardTransactionFee)
+		db.AddBalance(types.FeePoolAddress, sur, tracing.BalanceIncreaseRewardTransactionFee)
 
 		msg := &gcore.Message{
 			To: tx.To(), From: from, Nonce: tx.Nonce(), Value: value, Data: tx.Data(),
@@ -182,6 +209,7 @@ func ProcessBlock(ctx *BlockContext, db *state.StateDB, block *types.Block) (typ
 		cumGas   uint64
 		seen     = map[common.Hash]bool{}
 	)
+	feesBefore := db.GetBalance(types.FeePoolAddress).ToBig()
 	for i, tx := range block.Transactions() {
 		if seen[tx.Hash()] {
 			return nil, 0, fmt.Errorf("duplicate tx %s", tx.Hash())
@@ -194,5 +222,9 @@ func ProcessBlock(ctx *BlockContext, db *state.StateDB, block *types.Block) (typ
 		}
 		receipts = append(receipts, r)
 	}
+	if err := finalizeBlock(ctx, db, header, feesBefore); err != nil {
+		return nil, 0, err
+	}
+	db.Finalise(Rules)
 	return receipts, cumGas, nil
 }

@@ -131,8 +131,15 @@ func TestTransfersEndToEnd(t *testing.T) {
 	if got := st.GetBalance(alice.Address()).ToBig(); got.Cmp(wantAlice) != 0 {
 		t.Fatalf("alice balance %s want %s", got, wantAlice)
 	}
-	if got := st.GetBalance(val.Address()).ToBig(); got.Cmp(new(big.Int).Mul(fee, big.NewInt(3))) != 0 {
+	// M6: the proposer takes 10% of the block's fees (no bonus for block 1,
+	// whose parent is genesis); the other 90% waits in the fee pool for the
+	// epoch settlement.
+	allFees := new(big.Int).Mul(fee, big.NewInt(3))
+	if got := st.GetBalance(val.Address()).ToBig(); got.Cmp(new(big.Int).Div(allFees, big.NewInt(10))) != 0 {
 		t.Fatalf("proposer fee %s", got)
+	}
+	if got := st.GetBalance(types.FeePoolAddress).ToBig(); got.Cmp(new(big.Int).Sub(allFees, new(big.Int).Div(allFees, big.NewInt(10)))) != 0 {
+		t.Fatalf("fee pool %s", got)
 	}
 	if st.GetNonce(alice.Address()) != 2 {
 		t.Fatal("alice nonce")

@@ -1,0 +1,220 @@
+package core
+
+import (
+	"math/big"
+	"testing"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/math"
+	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/wanchain/pure-pq-chain/core/types"
+	"github.com/wanchain/pure-pq-chain/crypto/pq"
+)
+
+var pqc = new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil)
+
+func ether(n int64) *big.Int { return new(big.Int).Mul(big.NewInt(n), pqc) }
+
+type incEnv struct {
+	t     *testing.T
+	bc    *BlockChain
+	v     []*pq.PrivateKey
+	payer *pq.PrivateKey
+	nonce uint64
+	sys   *pq.PrivateKey // separate sender for system txs, so a dropped one never blocks the transfer
+	sysN  uint64
+}
+
+// block mines one block proposed by `prop`, certified by `signers`, carrying
+// one fee-paying transfer plus extra txs.
+func (e *incEnv) block(prop *pq.PrivateKey, signers []*pq.PrivateKey, extra ...*types.Transaction) *types.Block {
+	e.t.Helper()
+	txs := append([]*types.Transaction{transfer(e.t, e.payer, e.nonce, common.Address{7}, big.NewInt(1))}, extra...)
+	e.nonce++
+	res, err := e.bc.BuildBlock(e.bc.CurrentBlock().Time()+1, txs, prop)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.bc.InsertBlock(res.Block, certify(e.t, e.bc, res.Block, signers...)); err != nil {
+		e.t.Fatal(err)
+	}
+	return res.Block
+}
+
+func (e *incEnv) num(acct common.Address, k common.Hash) *big.Int {
+	st, _ := e.bc.State()
+	return getNum(st, acct, k)
+}
+
+func (e *incEnv) bal(a common.Address) *big.Int {
+	st, _ := e.bc.State()
+	return st.GetBalance(a).ToBig()
+}
+
+func TestValidatorIncentives(t *testing.T) {
+	v := []*pq.PrivateKey{seedKey(t, pq.AlgSLHDSASHAKE128f, 1), seedKey(t, pq.AlgSLHDSASHAKE128f, 2),
+		seedKey(t, pq.AlgSLHDSASHAKE128f, 3), seedKey(t, pq.AlgSLHDSASHAKE128f, 4)}
+	v4 := seedKey(t, pq.AlgSLHDSASHAKE128f, 5)
+	payer := seedKey(t, pq.AlgSLHDSASHAKE128f, 9)
+	sysPayer := seedKey(t, pq.AlgSLHDSASHAKE128f, 10)
+	g := testGenesis(v[0], payer.Address(), sysPayer.Address())
+	g.EpochLength = 8
+	g.Validators = []Validator{genVal(v[0]), genVal(v[1]), genVal(v[2]), genVal(v[3])}
+	g.Rewards = &RewardParams{EpochReward: (*math.HexOrDecimal256)(ether(1)), ValidatorBond: (*math.HexOrDecimal256)(ether(100))}
+	db, _ := OpenDatabase("")
+	bc, err := NewBlockChain(db, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &incEnv{t: t, bc: bc, v: v, payer: payer, sys: sysPayer}
+	all := v
+	three := v[:3]
+	fee := new(big.Int).Mul(gwei, big.NewInt(int64(IntrinsicGas(nil))))
+
+	// Genesis bonds minted: 4 x 100 PQC.
+	if got := e.bal(types.BondAddress); got.Cmp(ether(400)) != 0 {
+		t.Fatalf("bond account %s", got)
+	}
+
+	// ---- epoch 0 (blocks 1..8): v3 signs only the certificates of blocks 1..3.
+	e.block(v[0], all) // 1
+	before := e.bal(v[1].Address())
+	e.block(v[1], all) // 2: parent cert had 4/4 signers
+	cut4 := new(big.Int).Sub(e.bal(v[1].Address()), before)
+	if want := new(big.Int).Add(bps(fee, 1000), bps(fee, 500)); cut4.Cmp(want) != 0 {
+		t.Fatalf("proposer cut with 4/4 signers = %s, want %s (10%% + 5%%)", cut4, want)
+	}
+	e.block(v[2], all)   // 3
+	e.block(v[3], three) // 4: cert of 4 has 3 signers
+	before = e.bal(v[1].Address())
+	e.block(v[1], three) // 5: parent (4) cert had 3/4 signers
+	cut3 := new(big.Int).Sub(e.bal(v[1].Address()), before)
+	if want := new(big.Int).Add(bps(fee, 1000), new(big.Int).Div(new(big.Int).Mul(bps(fee, 500), big.NewInt(3)), big.NewInt(4))); cut3.Cmp(want) != 0 {
+		t.Fatalf("proposer cut with 3/4 signers = %s, want %s", cut3, want)
+	}
+	if cut3.Cmp(cut4) >= 0 {
+		t.Fatal("including fewer signatures must not pay the proposer more")
+	}
+	e.block(v[2], three) // 6
+	e.block(v[0], three) // 7
+	poolBefore := e.bal(types.FeePoolAddress)
+	e.block(v[1], all) // 8 = epoch end -> settlement (its own cert counts in epoch 1)
+
+	// Participation in epoch 0 is read from blocks 2..8 (7 blocks): v0..v2 7/7, v3 3/7.
+	if b := e.num(types.RewardsAddress, blocksKey(0)); b.Int64() != 7 {
+		t.Fatalf("blocks counted %s", b)
+	}
+	pays := make([]*big.Int, 4)
+	for i := range v {
+		pays[i] = e.num(types.RewardsAddress, lastRewardKey(v[i].Address()))
+	}
+	if pays[3].Sign() != 0 {
+		t.Fatal("v3 (3/7 participation < 95%) must forfeit its share")
+	}
+	if pays[0].Cmp(pays[1]) != 0 || pays[1].Cmp(pays[2]) != 0 || pays[0].Sign() <= 0 {
+		t.Fatalf("full participants must get equal shares: %v", pays)
+	}
+	burned := e.num(types.RewardsAddress, burnedKey())
+	// The forfeited quarter is burned, NOT redistributed: burned ~= one share.
+	if d := new(big.Int).Sub(burned, pays[0]); d.Sign() < 0 || d.Cmp(big.NewInt(4)) >= 0 {
+		t.Fatalf("burned %s, want one forfeited share %s (+ rounding dust)", burned, pays[0])
+	}
+	if e.bal(types.FeePoolAddress).Sign() != 0 {
+		t.Fatal("pool must be empty after settlement")
+	}
+	if inact := e.num(types.RewardsAddress, inactiveKey(v[3].Address())); inact.Int64() != 1 {
+		t.Fatal("v3 below 50% must be flagged inactive in epoch 0")
+	}
+	t.Logf("epoch 0: pool before last block %s, each full share %s, burned %s", poolBefore, pays[0], burned)
+
+	// ---- epoch 1 (blocks 9..16): double-sign evidence against v2, add v4.
+	e.block(v[0], all) // 9
+	vote := func(h common.Hash) types.Vote {
+		sig, _ := v[2].Sign(types.DomainVote, types.VoteSignBytes(bc.Config().ChainID, types.Precommit, 9, 0, h))
+		return types.Vote{Type: types.Precommit, Height: 9, Round: 0, BlockHash: h, Validator: v[2].Address(), Sig: sig}
+	}
+	ev := types.DoubleSignEvidence{A: vote(common.Hash{1}), B: vote(common.Hash{2})}
+	evTx := sysTx(t, bc, e.sys, &e.sysN, types.EvidenceAddress, &ev, nil)
+	b10 := e.block(v[1], all, evTx) // 10
+	if len(b10.Transactions()) != 2 {
+		t.Fatal("valid evidence not included")
+	}
+	if got := e.num(types.BondAddress, bondKey(v[2].Address())); got.Cmp(ether(90)) != 0 {
+		t.Fatalf("v2 bond after 10%% slash = %s", got)
+	}
+	// The same evidence again is rejected; so is evidence with matching votes.
+	dup := sysTx(t, bc, e.sys, &e.sysN, types.EvidenceAddress, &ev, nil)
+	if b := e.block(v[2], all, dup); len(b.Transactions()) != 1 {
+		t.Fatal("duplicate evidence included")
+	}
+	e.sysN--
+	same := types.DoubleSignEvidence{A: vote(common.Hash{1}), B: vote(common.Hash{1})}
+	bad := sysTx(t, bc, e.sys, &e.sysN, types.EvidenceAddress, &same, nil)
+	if b := e.block(v[3], all, bad); len(b.Transactions()) != 1 {
+		t.Fatal("non-conflicting evidence included")
+	}
+	e.sysN--
+
+	// Adding v4 requires the bond.
+	add := &types.ValidatorChange{Op: types.ValsetAdd, Validator: record(v4), Epoch: 1}
+	approve(t, bc, add, v[0], v[1], v[3])
+	low := sysTx(t, bc, e.sys, &e.sysN, types.ValidatorSysAddress, add, ether(50))
+	if b := e.block(v[0], all, low); len(b.Transactions()) != 1 {
+		t.Fatal("validator add without full bond included")
+	}
+	e.sysN--
+	ok := sysTx(t, bc, e.sys, &e.sysN, types.ValidatorSysAddress, add, ether(100))
+	if b := e.block(v[1], all, ok); len(b.Transactions()) != 2 {
+		t.Fatal("bonded validator add not included")
+	}
+	if got := e.num(types.BondAddress, bondKey(v4.Address())); got.Cmp(ether(100)) != 0 {
+		t.Fatalf("v4 bond %s", got)
+	}
+	for bc.CurrentBlock().Number() < 16 {
+		e.block(v[3], all)
+	}
+	if p := e.num(types.RewardsAddress, lastRewardKey(v[2].Address())); p.Sign() != 0 {
+		t.Fatal("jailed v2 must get no reward in epoch 1")
+	}
+	if p := e.num(types.RewardsAddress, lastRewardKey(v[3].Address())); p.Sign() <= 0 {
+		t.Fatal("v3 with full participation must be paid in epoch 1")
+	}
+	if bc.CurrentValidators().Size() != 5 {
+		t.Fatal("v4 not active in epoch 2")
+	}
+
+	// ---- epoch 2: remove v0 (effective epoch 3); its bond is released at the end of epoch 3.
+	five := append(append([]*pq.PrivateKey{}, v...), v4)
+	rm := &types.ValidatorChange{Op: types.ValsetRemove, Validator: types.ValidatorRecord{Address: v[0].Address()}, Epoch: 2}
+	approve(t, bc, rm, v[1], v[2], v[3], v4)
+	e.block(v[1], five, sysTx(t, bc, e.sys, &e.sysN, types.ValidatorSysAddress, rm, nil))
+	for bc.CurrentBlock().Number() < 24 {
+		e.block(v[2], five)
+	}
+	balBefore := e.bal(v[0].Address())
+	rest := []*pq.PrivateKey{v[1], v[2], v[3], v4}
+	for bc.CurrentBlock().Number() < 31 {
+		e.block(v[1], rest)
+		if e.num(types.BondAddress, bondKey(v[0].Address())).Sign() == 0 {
+			t.Fatal("bond released before the end of the epoch after removal")
+		}
+	}
+	e.block(v[1], rest) // 32 = end of epoch 3
+	if e.num(types.BondAddress, bondKey(v[0].Address())).Sign() != 0 {
+		t.Fatal("bond not released")
+	}
+	if got := new(big.Int).Sub(e.bal(v[0].Address()), balBefore); got.Cmp(ether(100)) != 0 {
+		t.Fatalf("v0 received %s back, want its 100 PQC bond", got)
+	}
+}
+
+func sysTx(t *testing.T, bc *BlockChain, payer *pq.PrivateKey, nonce *uint64, to common.Address, payload interface{}, value *big.Int) *types.Transaction {
+	data, _ := rlp.EncodeToBytes(payload)
+	tx, err := types.SignTx(types.NewTx(types.TxData{ChainID: bc.Config().ChainID, Nonce: *nonce, GasPrice: gwei,
+		Gas: TxIntrinsicGas(data, &to), To: &to, Value: value, Data: data}), payer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*nonce++
+	return tx
+}

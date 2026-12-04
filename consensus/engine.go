@@ -225,6 +225,13 @@ func (e *Engine) handle(ev interface{}) {
 			e.addVote(ev.v)
 		case ev.v.Height == e.height+1 && len(e.future) < 1024:
 			e.future = append(e.future, ev)
+		case ev.v.Height+1 == e.height && ev.v.Type == types.Precommit:
+			// A late precommit for the block we just committed: add it to the
+			// head certificate so the next proposer's ParentSigners bitmap
+			// (reward participation) includes every validator that voted.
+			if err := e.chain.AddLateCommitSig(ev.v); err == nil {
+				e.log.Debug("added late precommit to head certificate", "height", ev.v.Height, "validator", ev.v.Validator)
+			}
 		}
 	case timeoutEvent:
 		e.onTimeout(ev)

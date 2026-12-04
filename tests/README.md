@@ -73,5 +73,9 @@ ONLY=05 ./tests/run_all.sh                            # 只跑名字包含 05 �
 ### 10 存储与归档 / 裁剪模式（`10_storage.sh`）
 **步骤**：检查 `--mode pruned` 低于最小保留量（1024 块）、未知模式均被拒绝 → 4 个验证者（归档）+ 1 个裁剪节点（`--mode pruned --history-days 90`）运行约 40 块并发 10 笔转账 → RPC 中已提交区块的 seal 为 null → 停掉验证者 0，用 `tests/tools/dbstat` 按类别统计数据库字节数，算出每个空块的落盘大小（≤ 400 字节为通过）。
 
+### 11 M6 验证者激励（`11_m6_incentives.sh`）
+**设置**：4 个验证者，`devnet --bond 100 --epoch-reward 1 --epoch 10 --period 2`（每人保证金 100 PQC，每个 epoch 增发 1 PQC，10 块一个 epoch）。
+**步骤**：创世保证金到位 → 产生手续费 → epoch 0 结算后 4 个验证者都拿到奖励 → epoch 1 停掉验证者 3 约 6 块：它的 epoch 1 奖励为 0、被销毁总额增加，验证者 0 照常拿到 → 用 `tests/tools/doublesign` 模拟验证者 2 在同一高度签两个冲突的预提交，`pqwallet evidence-submit` 提交证据：保证金被罚没 10%（100 → 90 PQC）、状态为 JAILED；重复提交同一证据不会再罚 → 下一次结算时验证者 2 虽然一直在签名也拿不到奖励 → 4 个节点哈希一致。全程用 `pqwallet validator-status` 记录状态表。
+
 ### 09 吞吐压测（`09_bench_tps.sh`）
 **方法**：7 个验证者、5 秒出块。`cmd/pqbench` 生成 16 个发送账户并注资，**并行预签** 16 × 60 = 960 笔 128s 转账（签名耗时不计入），一次性提交，统计每块交易数、区块大小和持续 TPS；最后检查 7 个节点哈希一致、无双签。可用 `SENDERS` / `TXS` 调整规模（每账户最多 64 笔，受交易池限制）。

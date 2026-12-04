@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -92,7 +93,7 @@ func (bc *BlockChain) blockContext(n uint64) (*BlockContext, error) {
 		pending = append(pending, bc.pending...)
 	}
 	return &BlockContext{Cfg: bc.cfg, Valset: vs, Epoch: epoch, Pending: pending,
-		EVMConfig: bc.evmConfig, GetHash: bc.getHashFn(n)}, nil
+		EVMConfig: bc.evmConfig, GetHash: bc.getHashFn(n), ValsetOfEpoch: bc.ValidatorSetForEpoch}, nil
 }
 
 // getHashFn serves BLOCKHASH for the 256 most recent ancestors of block n.
@@ -147,6 +148,42 @@ func (bc *BlockChain) verifyHeader(b *types.Block, parent *types.Block, vs *Vali
 	}
 	if h.GasUsed > h.GasLimit {
 		return errors.New("gas used exceeds gas limit")
+	}
+	// ParentSigners: a bitmap over the parent's validator set with at least a
+	// quorum of bits (the parent was committed by that many precommits).
+	if h.Number == 1 {
+		if len(h.ParentSigners) != 0 {
+			return errors.New("block 1 must have no parent signers")
+		}
+	} else {
+		ps, err := bc.ValidatorSetForEpoch(bc.cfg.EpochOf(h.Number - 1))
+		if err != nil {
+			return err
+		}
+		if len(h.ParentSigners) != (ps.Size()+7)/8 {
+			return errors.New("parent signer bitmap has wrong length")
+		}
+		for i := ps.Size(); i < len(h.ParentSigners)*8; i++ {
+			if types.BitSet(h.ParentSigners, i) {
+				return errors.New("parent signer bitmap has bits beyond the validator set")
+			}
+		}
+		if types.PopCount(h.ParentSigners) < ps.Quorum() {
+			return errors.New("parent signer bitmap below quorum")
+		}
+		// A proposal must prove the bitmap with the parent's certificate.
+		if requireSeal {
+			lc := b.LastCommit()
+			if lc == nil {
+				return errors.New("proposal lacks the parent's commit certificate")
+			}
+			if err := ps.VerifyCommit(bc.cfg.ChainID, h.Number-1, h.ParentHash, lc); err != nil {
+				return fmt.Errorf("proposal's parent certificate: %w", err)
+			}
+			if string(types.SignerBitmap(lc, ps.Size())) != string(h.ParentSigners) {
+				return errors.New("parent signer bitmap does not match the parent certificate")
+			}
+		}
 	}
 	if len(h.Extra) > 32 {
 		return errors.New("extra data too long")
@@ -365,7 +402,7 @@ func (bc *BlockChain) insertLocked(b *types.Block, cert *types.CommitCert) error
 func (bc *BlockChain) writeBlock(batch ethdb.Batch, b *types.Block, receipts types.Receipts, _ *types.CommitCert) error {
 	// Store without the proposer seal: ~17 KB per block (128f) that the commit
 	// certificate makes redundant once the block is committed.
-	enc, err := rlp.EncodeToBytes(b.WithSeal(types.Seal{}))
+	enc, err := rlp.EncodeToBytes(b.Stripped())
 	if err != nil {
 		return err
 	}
@@ -476,4 +513,42 @@ func (bc *BlockChain) OldestAvailable() uint64 {
 		return 0
 	}
 	return head - bc.retention + 1
+}
+
+// AddLateCommitSig adds a valid precommit that arrived after the head block was
+// committed to the head's stored certificate. Only the head can be extended
+// (its certificate is what the next proposal carries as LastCommit), and only
+// a precommit for the committed hash at any round counts: the certificate is
+// re-keyed to that vote's round only if it is the certificate's own round.
+func (bc *BlockChain) AddLateCommitSig(v *types.Vote) error {
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
+	head := bc.head
+	if v.Type != types.Precommit || v.Height != head.Number() || v.BlockHash != head.Hash() {
+		return errors.New("not a precommit for the head block")
+	}
+	cert := bc.GetCommitCert(head.Number())
+	if cert == nil || cert.Round != v.Round {
+		return errors.New("precommit is for another round than the head certificate")
+	}
+	vs, err := bc.ValidatorSetForEpoch(bc.cfg.EpochOf(head.Number()))
+	if err != nil {
+		return err
+	}
+	idx := vs.Index(v.Validator)
+	if idx < 0 {
+		return errors.New("not a validator")
+	}
+	for _, s := range cert.Sigs {
+		if int(s.Index) == idx {
+			return errors.New("already in certificate")
+		}
+	}
+	if err := vs.VerifyVote(bc.cfg.ChainID, v); err != nil {
+		return err
+	}
+	cert.Sigs = append(cert.Sigs, types.CommitSig{Index: uint32(idx), Sig: v.Sig})
+	sort.Slice(cert.Sigs, func(i, j int) bool { return cert.Sigs[i].Index < cert.Sigs[j].Index })
+	enc, _ := rlp.EncodeToBytes(cert)
+	return bc.db.Put(u64Key(prefCert, head.Number()), enc)
 }

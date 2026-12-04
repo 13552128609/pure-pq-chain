@@ -22,7 +22,9 @@ run rpc $R pq_chainInfo
 step "transfer 12.5 PQC signed with SLH-DSA-SHAKE-128s"
 run "$W" transfer --rpc $R --key "$K0" --password-file "$D/password.txt" --to "$A1" --value 12.5 --wait
 expect_eq "recipient balance" "$($W balance --rpc $R "$A1" | cut -d' ' -f1)" "1000012.5"
-expect_eq "proposer earned the fee (24000 gas x 1 gwei)" "$($W balance --rpc $R "$VAL" | cut -d' ' -f1)" "0.000024"
+# M6: the proposer takes 10% + a 5% bonus scaled by parent signers (1/1 here) = 15% of 0.000024
+expect_eq "proposer earned 15% of the fee right away (M6)" "$($W balance --rpc $R "$VAL" | cut -d' ' -f1)" "0.0000036"
+expect_eq "the other 85% waits in the fee pool for the epoch settlement" "$($W balance --rpc $R 0x000000000000000000000000000000000000fA02 | cut -d' ' -f1)" "0.0000204"
 
 step "restart: head and state persist"
 h=$(head_of $R); node_stop v0

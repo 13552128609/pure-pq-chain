@@ -33,7 +33,39 @@ type Header struct {
 	GasUsed     uint64
 	// ValidatorsHash commits to the validator set of this block's epoch.
 	ValidatorsHash common.Hash
-	Extra          []byte
+	// ParentSigners is a bitmap over the parent's validator set: bit i is set
+	// if validator i's precommit is in the parent's commit certificate. It
+	// drives the participation-based reward split (M6).
+	ParentSigners []byte
+	Extra         []byte
+}
+
+// SignerBitmap builds the ParentSigners bitmap from a commit certificate.
+func SignerBitmap(c *CommitCert, n int) []byte {
+	bm := make([]byte, (n+7)/8)
+	if c == nil {
+		return bm
+	}
+	for _, s := range c.Sigs {
+		if int(s.Index) < n {
+			bm[s.Index/8] |= 1 << (s.Index % 8)
+		}
+	}
+	return bm
+}
+
+// BitSet reports whether bit i of bm is set.
+func BitSet(bm []byte, i int) bool { return i/8 < len(bm) && bm[i/8]&(1<<(uint(i)%8)) != 0 }
+
+// PopCount counts set bits.
+func PopCount(bm []byte) int {
+	n := 0
+	for _, b := range bm {
+		for ; b != 0; b &= b - 1 {
+			n++
+		}
+	}
+	return n
 }
 
 func (h *Header) Hash() common.Hash { return rlpHash(h) }
@@ -50,21 +82,27 @@ type Block struct {
 	header *Header
 	txs    Transactions
 	seal   Seal
+	// lastCommit is the parent's commit certificate, carried by proposals so
+	// validators can check ParentSigners; like the seal it is outside the
+	// block hash and not stored once the block is committed.
+	lastCommit *CommitCert
 
 	hash atomic.Pointer[common.Hash]
 	size atomic.Uint64
 }
 
 type extBlock struct {
-	Header *Header
-	Txs    []*Transaction
-	Seal   Seal
+	Header     *Header
+	Txs        []*Transaction
+	Seal       Seal
+	LastCommit *CommitCert `rlp:"nil"`
 }
 
 // NewBlock assembles a block. TxRoot is (re)computed from txs.
 func NewBlock(h *Header, txs []*Transaction) *Block {
 	cp := *h
 	cp.Extra = common.CopyBytes(h.Extra)
+	cp.ParentSigners = common.CopyBytes(h.ParentSigners)
 	cp.TxRoot = DeriveRoot(Transactions(txs))
 	return &Block{header: &cp, txs: append(Transactions(nil), txs...)}
 }
@@ -97,8 +135,19 @@ func (b *Block) Size() uint64 {
 
 // WithSeal returns a copy of the block carrying the given seal.
 func (b *Block) WithSeal(s Seal) *Block {
-	return &Block{header: b.header, txs: b.txs, seal: Seal{s.Alg, common.CopyBytes(s.PubKey), common.CopyBytes(s.Sig)}}
+	return &Block{header: b.header, txs: b.txs, lastCommit: b.lastCommit, seal: Seal{s.Alg, common.CopyBytes(s.PubKey), common.CopyBytes(s.Sig)}}
 }
+
+// LastCommit returns the carried parent certificate (nil once stored).
+func (b *Block) LastCommit() *CommitCert { return b.lastCommit }
+
+// WithLastCommit returns a copy carrying the parent's certificate.
+func (b *Block) WithLastCommit(c *CommitCert) *Block {
+	return &Block{header: b.header, txs: b.txs, seal: b.seal, lastCommit: c}
+}
+
+// Stripped returns the form stored after commit: no seal, no last commit.
+func (b *Block) Stripped() *Block { return &Block{header: b.header, txs: b.txs} }
 
 // SealBlock signs the header hash with the proposer key.
 func SealBlock(b *Block, key *pq.PrivateKey) (*Block, error) {
@@ -125,7 +174,7 @@ func (b *Block) VerifySeal() error {
 }
 
 func (b *Block) EncodeRLP(w io.Writer) error {
-	return rlp.Encode(w, &extBlock{Header: b.header, Txs: b.txs, Seal: b.seal})
+	return rlp.Encode(w, &extBlock{Header: b.header, Txs: b.txs, Seal: b.seal, LastCommit: b.lastCommit})
 }
 
 func (b *Block) DecodeRLP(s *rlp.Stream) error {
@@ -136,7 +185,7 @@ func (b *Block) DecodeRLP(s *rlp.Stream) error {
 	if eb.Header == nil {
 		return errors.New("block without header")
 	}
-	b.header, b.txs, b.seal = eb.Header, eb.Txs, eb.Seal
+	b.header, b.txs, b.seal, b.lastCommit = eb.Header, eb.Txs, eb.Seal, eb.LastCommit
 	return nil
 }
 

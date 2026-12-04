@@ -364,6 +364,7 @@ func marshalBlock(b *types.Block, full bool) map[string]interface{} {
 		"gasLimit":         hexutil.Uint64(h.GasLimit),
 		"gasUsed":          hexutil.Uint64(h.GasUsed),
 		"extraData":        hexutil.Bytes(h.Extra),
+		"parentSigners":    hexutil.Bytes(h.ParentSigners),
 		"size":             hexutil.Uint64(b.Size()),
 		"transactions":     txs,
 		"seal":             sealJSON(s),

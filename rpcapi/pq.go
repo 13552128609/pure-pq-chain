@@ -70,3 +70,26 @@ func (api *PQAPI) ChainInfo() map[string]interface{} {
 		"pendingTxCount": api.b.Pool.Count(),
 	}
 }
+
+// GetValidatorStatus reports the incentive state: bonds, jail, participation
+// in the current epoch, last epoch rewards, fee pool and total burned.
+func (api *PQAPI) GetValidatorStatus() (map[string]interface{}, error) {
+	c := api.b.Chain
+	vals, pool, burned, err := c.ValidatorStatuses()
+	if err != nil {
+		return nil, err
+	}
+	r := c.Config().Rewards
+	next := c.CurrentBlock().Number() + 1
+	return map[string]interface{}{
+		"epoch": c.Config().EpochOf(next), "epochLength": c.Config().EpochLength,
+		"feePool": (*hexutil.Big)(pool), "burnedTotal": (*hexutil.Big)(burned),
+		"params": map[string]interface{}{
+			"proposerShareBps": r.ProposerShareBps, "proposerBonusBps": r.ProposerBonusBps,
+			"epochReward": (*hexutil.Big)(r.EpochReward), "validatorBond": (*hexutil.Big)(r.ValidatorBond),
+			"slashBps": r.SlashBps, "minParticipationBps": r.MinParticipationBps, "inactiveBps": r.InactiveBps,
+			"jailEpochs": r.JailEpochs, "evidenceMaxAgeEpochs": r.EvidenceMaxAgeEpochs,
+		},
+		"validators": vals,
+	}, nil
+}

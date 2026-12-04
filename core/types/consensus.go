@@ -184,3 +184,19 @@ func (c *ValidatorChange) SignBytes(chainID *big.Int) []byte {
 
 // ValidatorSysAddress is the "to" address of validator-set system transactions.
 var ValidatorSysAddress = common.HexToAddress("0x000000000000000000000000000000000000fa01")
+
+// System accounts used by the M6 incentive scheme. Their balances and
+// storage are ordinary state, so every node computes the same result and the
+// state root commits to it.
+var (
+	FeePoolAddress  = common.HexToAddress("0x000000000000000000000000000000000000fa02") // block.coinbase: collects all fees
+	BondAddress     = common.HexToAddress("0x000000000000000000000000000000000000fa03") // holds validator bonds
+	RewardsAddress  = common.HexToAddress("0x000000000000000000000000000000000000fa04") // participation counters, reward records
+	EvidenceAddress = common.HexToAddress("0x000000000000000000000000000000000000fa05") // "to" of double-sign evidence txs
+)
+
+// DoubleSignEvidence proves that one validator signed two different votes
+// for the same (type, height, round).
+type DoubleSignEvidence struct {
+	A, B Vote
+}
