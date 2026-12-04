@@ -1,0 +1,321 @@
+// Command pqwallet manages SLH-DSA keys and sends native coin transfers.
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"math/big"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/math"
+	"github.com/wanchain/pure-pq-chain/client"
+	"github.com/wanchain/pure-pq-chain/core"
+	"github.com/wanchain/pure-pq-chain/crypto/pq"
+)
+
+const usage = `pqwallet - PQ-Chain wallet (SLH-DSA, hash-based signatures)
+
+Commands:
+  new       create an encrypted keystore          --dir DIR [--alg NAME] [--password-file F]
+  address   print the address of a keystore       --key FILE
+  balance   show balance                           --rpc URL ADDRESS
+  transfer  send coins                             --rpc URL --key FILE --to ADDR --value AMOUNT [--gasprice WEI] [--wait]
+  receipt   show a transaction receipt             --rpc URL TXHASH
+  info      show chain info                        --rpc URL
+  devnet    generate validator/user keys + genesis --out DIR [--validators N] [--accounts M] [--chainid ID] [--period S]
+
+Passwords come from --password-file, else env PQ_PASSWORD, else a prompt.
+Algorithms: SLH-DSA-SHAKE-128s (default, users), SLH-DSA-SHAKE-128f (validators).
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	cmds := map[string]func([]string) error{
+		"new": cmdNew, "address": cmdAddress, "balance": cmdBalance, "transfer": cmdTransfer,
+		"receipt": cmdReceipt, "info": cmdInfo, "devnet": cmdDevnet,
+	}
+	f, ok := cmds[os.Args[1]]
+	if !ok {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if err := f(os.Args[2:]); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func password(file string, confirm bool) (string, error) {
+	if file != "" {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimRight(string(b), "\r\n"), nil
+	}
+	if pw, ok := os.LookupEnv("PQ_PASSWORD"); ok {
+		return pw, nil
+	}
+	fmt.Fprint(os.Stderr, "Password: ")
+	r := bufio.NewReader(os.Stdin)
+	pw, _ := r.ReadString('\n')
+	pw = strings.TrimRight(pw, "\r\n")
+	if confirm {
+		fmt.Fprint(os.Stderr, "Repeat password: ")
+		pw2, _ := r.ReadString('\n')
+		if strings.TrimRight(pw2, "\r\n") != pw {
+			return "", fmt.Errorf("passwords do not match")
+		}
+	}
+	return pw, nil
+}
+
+func writeKey(dir string, k *pq.PrivateKey, pw string, kdf pq.KDFParams) (string, error) {
+	data, err := pq.EncryptKey(k, pw, kdf)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, fmt.Sprintf("UTC--%s--%s.json", time.Now().UTC().Format("2006-01-02T15-04-05"), strings.ToLower(k.Address().Hex()[2:])))
+	return path, os.WriteFile(path, data, 0o600)
+}
+
+func cmdNew(args []string) error {
+	fs := flag.NewFlagSet("new", flag.ExitOnError)
+	dir := fs.String("dir", "./keystore", "keystore directory")
+	algName := fs.String("alg", pq.Default.String(), "signature parameter set")
+	pwFile := fs.String("password-file", "", "password file")
+	fs.Parse(args)
+	alg, err := pq.AlgByName(*algName)
+	if err != nil {
+		return err
+	}
+	pw, err := password(*pwFile, true)
+	if err != nil {
+		return err
+	}
+	k, err := pq.GenerateKey(alg)
+	if err != nil {
+		return err
+	}
+	path, err := writeKey(*dir, k, pw, pq.StandardKDF)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("address: %s\nalg:     %s\nkeyfile: %s\n", k.Address(), alg, path)
+	return nil
+}
+
+func cmdAddress(args []string) error {
+	fs := flag.NewFlagSet("address", flag.ExitOnError)
+	key := fs.String("key", "", "keystore file")
+	fs.Parse(args)
+	data, err := os.ReadFile(*key)
+	if err != nil {
+		return err
+	}
+	a, err := pq.KeyFileAddress(data)
+	if err != nil {
+		return err
+	}
+	fmt.Println(a)
+	return nil
+}
+
+func dial(url string) (*client.Client, context.Context, context.CancelFunc, error) {
+	c, err := client.Dial(url)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	return c, ctx, cancel, nil
+}
+
+func cmdBalance(args []string) error {
+	fs := flag.NewFlagSet("balance", flag.ExitOnError)
+	url := fs.String("rpc", "http://127.0.0.1:8545", "node RPC URL")
+	fs.Parse(args)
+	if fs.NArg() != 1 || !common.IsHexAddress(fs.Arg(0)) {
+		return fmt.Errorf("usage: balance --rpc URL ADDRESS")
+	}
+	c, ctx, cancel, err := dial(*url)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	bal, err := c.Balance(ctx, common.HexToAddress(fs.Arg(0)))
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s PQC (%s wei)\n", client.FormatCoin(bal), bal)
+	return nil
+}
+
+func cmdTransfer(args []string) error {
+	fs := flag.NewFlagSet("transfer", flag.ExitOnError)
+	url := fs.String("rpc", "http://127.0.0.1:8545", "node RPC URL")
+	keyFile := fs.String("key", "", "sender keystore file")
+	pwFile := fs.String("password-file", "", "password file")
+	toS := fs.String("to", "", "recipient address")
+	valS := fs.String("value", "", "amount in PQC (decimal, 18 decimals)")
+	gpS := fs.String("gasprice", "", "gas price in wei (default: node eth_gasPrice)")
+	wait := fs.Bool("wait", false, "wait for the receipt")
+	fs.Parse(args)
+	if !common.IsHexAddress(*toS) {
+		return fmt.Errorf("--to must be an address")
+	}
+	value, err := client.ParseCoin(*valS)
+	if err != nil {
+		return err
+	}
+	var gp *big.Int
+	if *gpS != "" {
+		var ok bool
+		if gp, ok = new(big.Int).SetString(*gpS, 10); !ok {
+			return fmt.Errorf("bad --gasprice")
+		}
+	}
+	pw, err := password(*pwFile, false)
+	if err != nil {
+		return err
+	}
+	key, err := pq.LoadKeyFile(*keyFile, pw)
+	if err != nil {
+		return err
+	}
+	c, ctx, cancel, err := dial(*url)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	start := time.Now()
+	tx, err := c.Transfer(ctx, key, common.HexToAddress(*toS), value, gp)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("tx:   %s\nfrom: %s\nsig:  %s, %d bytes, signed+sent in %s\n", tx.Hash(), key.Address(), key.Alg(), len(tx.Signature()), time.Since(start).Round(time.Millisecond))
+	if *wait {
+		r, err := c.WaitReceipt(ctx, tx.Hash())
+		if err != nil {
+			return err
+		}
+		fmt.Printf("mined in block %v, status %v\n", r["blockNumber"], r["status"])
+	}
+	return nil
+}
+
+func cmdReceipt(args []string) error {
+	fs := flag.NewFlagSet("receipt", flag.ExitOnError)
+	url := fs.String("rpc", "http://127.0.0.1:8545", "node RPC URL")
+	fs.Parse(args)
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: receipt --rpc URL TXHASH")
+	}
+	c, ctx, cancel, err := dial(*url)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	r, err := c.Receipt(ctx, common.HexToHash(fs.Arg(0)))
+	if err != nil {
+		return err
+	}
+	out, _ := json.MarshalIndent(r, "", "  ")
+	fmt.Println(string(out))
+	return nil
+}
+
+func cmdInfo(args []string) error {
+	fs := flag.NewFlagSet("info", flag.ExitOnError)
+	url := fs.String("rpc", "http://127.0.0.1:8545", "node RPC URL")
+	fs.Parse(args)
+	c, ctx, cancel, err := dial(*url)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	var info map[string]interface{}
+	if err := c.Call(ctx, &info, "pq_chainInfo"); err != nil {
+		return err
+	}
+	n, _ := c.BlockNumber(ctx)
+	info["head"] = n
+	out, _ := json.MarshalIndent(info, "", "  ")
+	fmt.Println(string(out))
+	return nil
+}
+
+// cmdDevnet creates a ready-to-run local network: validator keys (128f, fast
+// signing), user keys (128s), a password file and genesis.json.
+func cmdDevnet(args []string) error {
+	fs := flag.NewFlagSet("devnet", flag.ExitOnError)
+	out := fs.String("out", "./devnet", "output directory")
+	nVal := fs.Int("validators", 1, "number of validators")
+	nAcc := fs.Int("accounts", 3, "number of funded user accounts")
+	chainID := fs.Uint64("chainid", 7777, "chain id")
+	period := fs.Uint64("period", 5, "block period in seconds")
+	fs.Parse(args)
+	if _, err := os.Stat(filepath.Join(*out, "genesis.json")); err == nil {
+		return fmt.Errorf("%s already contains a genesis.json", *out)
+	}
+	pwb := make([]byte, 16)
+	rand.Read(pwb)
+	pw := hex.EncodeToString(pwb)
+	if err := os.MkdirAll(*out, 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(*out, "password.txt"), []byte(pw+"\n"), 0o600); err != nil {
+		return err
+	}
+	g := core.Genesis{
+		ChainID: *chainID, Timestamp: uint64(time.Now().Unix()), GasLimit: 30_000_000, BlockPeriod: *period,
+		MinGasPrice: (*math.HexOrDecimal256)(big.NewInt(1e9)),
+		Alloc:       map[common.Address]core.GenesisAccount{},
+	}
+	for i := 0; i < *nVal; i++ {
+		k, err := pq.GenerateKey(pq.AlgSLHDSASHAKE128f)
+		if err != nil {
+			return err
+		}
+		path, err := writeKey(filepath.Join(*out, fmt.Sprintf("validator%d", i)), k, pw, pq.StandardKDF)
+		if err != nil {
+			return err
+		}
+		pub := k.Public()
+		g.Validators = append(g.Validators, core.Validator{Address: k.Address(), Alg: pub.Alg.String(), PubKey: hex.EncodeToString(pub.Bytes)})
+		fmt.Printf("validator %d: %s  (%s)\n", i, k.Address(), path)
+	}
+	fund, _ := new(big.Int).SetString("1000000000000000000000000", 10) // 1,000,000 PQC
+	for i := 0; i < *nAcc; i++ {
+		k, err := pq.GenerateKey(pq.Default)
+		if err != nil {
+			return err
+		}
+		path, err := writeKey(filepath.Join(*out, "keystore"), k, pw, pq.StandardKDF)
+		if err != nil {
+			return err
+		}
+		g.Alloc[k.Address()] = core.GenesisAccount{Balance: (*math.HexOrDecimal256)(fund)}
+		fmt.Printf("account %d:   %s  (%s)\n", i, k.Address(), path)
+	}
+	data, _ := json.MarshalIndent(&g, "", "  ")
+	if err := os.WriteFile(filepath.Join(*out, "genesis.json"), data, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("genesis:     %s\npassword:    %s\n", filepath.Join(*out, "genesis.json"), filepath.Join(*out, "password.txt"))
+	return nil
+}

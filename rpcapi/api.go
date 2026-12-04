@@ -1,0 +1,234 @@
+// Package rpcapi exposes an Ethereum-style JSON-RPC subset (eth_*, net_*,
+// web3_*) plus PQ-specific pq_* methods, served by go-ethereum's rpc server.
+package rpcapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/wanchain/pure-pq-chain/core"
+	"github.com/wanchain/pure-pq-chain/core/types"
+	"github.com/wanchain/pure-pq-chain/txpool"
+)
+
+const ClientVersion = "pqchain/v0.1.0-m1"
+
+// Backend is what the API needs from the node.
+type Backend struct {
+	Chain *core.BlockChain
+	Pool  *txpool.Pool
+}
+
+// NewServer registers all namespaces on a fresh rpc.Server.
+func NewServer(b *Backend) (*rpc.Server, error) {
+	srv := rpc.NewServer()
+	for ns, api := range map[string]interface{}{
+		"eth":  &EthAPI{b},
+		"net":  &NetAPI{b},
+		"web3": &Web3API{},
+		"pq":   &PQAPI{b},
+	} {
+		if err := srv.RegisterName(ns, api); err != nil {
+			return nil, err
+		}
+	}
+	return srv, nil
+}
+
+type EthAPI struct{ b *Backend }
+
+func (api *EthAPI) ChainId() *hexutil.Big {
+	return (*hexutil.Big)(api.b.Chain.Config().ChainID)
+}
+
+func (api *EthAPI) BlockNumber() hexutil.Uint64 {
+	return hexutil.Uint64(api.b.Chain.CurrentBlock().Number())
+}
+
+func (api *EthAPI) GasPrice() *hexutil.Big {
+	return (*hexutil.Big)(api.b.Chain.Config().MinGasPrice)
+}
+
+func (api *EthAPI) blockAt(n rpc.BlockNumber) (*types.Block, error) {
+	switch n {
+	case rpc.LatestBlockNumber, rpc.PendingBlockNumber, rpc.SafeBlockNumber, rpc.FinalizedBlockNumber:
+		return api.b.Chain.CurrentBlock(), nil
+	case rpc.EarliestBlockNumber:
+		return api.b.Chain.GetBlockByNumber(0), nil
+	}
+	if n < 0 {
+		return nil, fmt.Errorf("unsupported block tag %d", n)
+	}
+	b := api.b.Chain.GetBlockByNumber(uint64(n))
+	if b == nil {
+		return nil, errors.New("block not found")
+	}
+	return b, nil
+}
+
+func (api *EthAPI) GetBalance(addr common.Address, n rpc.BlockNumber) (*hexutil.Big, error) {
+	b, err := api.blockAt(n)
+	if err != nil {
+		return nil, err
+	}
+	st, err := api.b.Chain.StateAt(b.StateRoot())
+	if err != nil {
+		return nil, err
+	}
+	return (*hexutil.Big)(st.GetBalance(addr).ToBig()), nil
+}
+
+func (api *EthAPI) GetTransactionCount(addr common.Address, n rpc.BlockNumber) (hexutil.Uint64, error) {
+	if n == rpc.PendingBlockNumber {
+		nonce, err := api.b.Pool.PendingNonce(addr)
+		return hexutil.Uint64(nonce), err
+	}
+	b, err := api.blockAt(n)
+	if err != nil {
+		return 0, err
+	}
+	st, err := api.b.Chain.StateAt(b.StateRoot())
+	if err != nil {
+		return 0, err
+	}
+	return hexutil.Uint64(st.GetNonce(addr)), nil
+}
+
+// GetCode always returns empty code until the EVM lands (M4).
+func (api *EthAPI) GetCode(addr common.Address, n rpc.BlockNumber) hexutil.Bytes {
+	return hexutil.Bytes{}
+}
+
+func (api *EthAPI) SendRawTransaction(ctx context.Context, raw hexutil.Bytes) (common.Hash, error) {
+	tx := new(types.Transaction)
+	if err := tx.UnmarshalBinary(raw); err != nil {
+		return common.Hash{}, err
+	}
+	if err := api.b.Pool.Add(tx); err != nil {
+		return common.Hash{}, err
+	}
+	return tx.Hash(), nil
+}
+
+func (api *EthAPI) GetBlockByNumber(n rpc.BlockNumber, full bool) (map[string]interface{}, error) {
+	b, err := api.blockAt(n)
+	if err != nil {
+		return nil, nil // Ethereum convention: null for unknown blocks
+	}
+	return marshalBlock(b, full), nil
+}
+
+func (api *EthAPI) GetBlockByHash(h common.Hash, full bool) map[string]interface{} {
+	b := api.b.Chain.GetBlockByHash(h)
+	if b == nil {
+		return nil
+	}
+	return marshalBlock(b, full)
+}
+
+func (api *EthAPI) GetTransactionByHash(h common.Hash) map[string]interface{} {
+	if tx, b, idx := api.b.Chain.GetTransaction(h); tx != nil {
+		return marshalTx(tx, b, idx)
+	}
+	if tx := api.b.Pool.Get(h); tx != nil {
+		return marshalTx(tx, nil, 0)
+	}
+	return nil
+}
+
+func (api *EthAPI) GetTransactionReceipt(h common.Hash) map[string]interface{} {
+	r := api.b.Chain.GetReceipt(h)
+	if r == nil {
+		return nil
+	}
+	return map[string]interface{}{
+		"transactionHash":   r.TxHash,
+		"transactionIndex":  hexutil.Uint64(r.TxIndex),
+		"blockHash":         r.BlockHash,
+		"blockNumber":       hexutil.Uint64(r.BlockNumber),
+		"from":              r.From,
+		"to":                r.To,
+		"gasUsed":           hexutil.Uint64(r.GasUsed),
+		"cumulativeGasUsed": hexutil.Uint64(r.CumulativeGasUsed),
+		"effectiveGasPrice": hexutil.Uint64(r.GasPrice),
+		"status":            hexutil.Uint64(r.Status),
+		"contractAddress":   nil,
+		"logs":              []interface{}{},
+		"logsBloom":         hexutil.Bytes(make([]byte, 256)),
+		"type":              hexutil.Uint64(0),
+	}
+}
+
+func marshalTx(tx *types.Transaction, b *types.Block, idx uint64) map[string]interface{} {
+	m := map[string]interface{}{
+		"hash":      tx.Hash(),
+		"nonce":     hexutil.Uint64(tx.Nonce()),
+		"from":      tx.From(),
+		"to":        tx.To(),
+		"value":     (*hexutil.Big)(tx.Value()),
+		"gas":       hexutil.Uint64(tx.Gas()),
+		"gasPrice":  (*hexutil.Big)(tx.GasPrice()),
+		"input":     hexutil.Bytes(tx.Data()),
+		"chainId":   (*hexutil.Big)(tx.ChainID()),
+		"type":      hexutil.Uint64(0),
+		"sigAlg":    tx.Alg().String(),
+		"publicKey": hexutil.Bytes(tx.PubKey()),
+		"sigSize":   hexutil.Uint64(len(tx.Signature())),
+		"size":      hexutil.Uint64(tx.Size()),
+
+		"blockHash": nil, "blockNumber": nil, "transactionIndex": nil,
+	}
+	if b != nil {
+		m["blockHash"] = b.Hash()
+		m["blockNumber"] = hexutil.Uint64(b.Number())
+		m["transactionIndex"] = hexutil.Uint64(idx)
+	}
+	return m
+}
+
+func marshalBlock(b *types.Block, full bool) map[string]interface{} {
+	h := b.Header()
+	txs := make([]interface{}, 0, len(b.Transactions()))
+	for i, tx := range b.Transactions() {
+		if full {
+			txs = append(txs, marshalTx(tx, b, uint64(i)))
+		} else {
+			txs = append(txs, tx.Hash())
+		}
+	}
+	s := b.Seal()
+	return map[string]interface{}{
+		"number":           hexutil.Uint64(h.Number),
+		"hash":             b.Hash(),
+		"parentHash":       h.ParentHash,
+		"timestamp":        hexutil.Uint64(h.Time),
+		"miner":            h.Proposer,
+		"stateRoot":        h.StateRoot,
+		"transactionsRoot": h.TxRoot,
+		"receiptsRoot":     h.ReceiptRoot,
+		"gasLimit":         hexutil.Uint64(h.GasLimit),
+		"gasUsed":          hexutil.Uint64(h.GasUsed),
+		"extraData":        hexutil.Bytes(h.Extra),
+		"size":             hexutil.Uint64(b.Size()),
+		"transactions":     txs,
+		"seal": map[string]interface{}{
+			"alg":       pqAlgName(s.Alg),
+			"publicKey": hexutil.Bytes(s.PubKey),
+			"sigSize":   hexutil.Uint64(len(s.Sig)),
+		},
+	}
+}
+
+type NetAPI struct{ b *Backend }
+
+func (api *NetAPI) Version() string {
+	return api.b.Chain.Config().ChainID.String()
+}
+
+type Web3API struct{}
+
+func (Web3API) ClientVersion() string { return ClientVersion }
