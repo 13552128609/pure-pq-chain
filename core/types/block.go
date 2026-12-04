@@ -31,7 +31,9 @@ type Header struct {
 	ReceiptRoot common.Hash
 	GasLimit    uint64
 	GasUsed     uint64
-	Extra       []byte
+	// ValidatorsHash commits to the validator set of this block's epoch.
+	ValidatorsHash common.Hash
+	Extra          []byte
 }
 
 func (h *Header) Hash() common.Hash { return rlpHash(h) }
@@ -148,3 +150,6 @@ func rlpHash(x interface{}) common.Hash {
 	rlp.Encode(&buf, x)
 	return crypto.Keccak256Hash(buf.Bytes())
 }
+
+// RLPHashBytes is Keccak256 of raw bytes (helper for message ids).
+func RLPHashBytes(b []byte) common.Hash { return crypto.Keccak256Hash(b) }

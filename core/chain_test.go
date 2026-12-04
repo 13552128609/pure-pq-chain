@@ -25,18 +25,52 @@ func seedKey(t testing.TB, alg pq.Alg, b byte) *pq.PrivateKey {
 	return k
 }
 
+func genVal(k *pq.PrivateKey) Validator {
+	pub := k.Public()
+	return Validator{Address: k.Address(), Alg: pub.Alg.String(), PubKey: hex.EncodeToString(pub.Bytes), NodeID: common.Address{0xee, k.Address()[0], k.Address()[1]}}
+}
+
 func testGenesis(val *pq.PrivateKey, funded ...common.Address) *Genesis {
-	pub := val.Public()
 	g := &Genesis{
 		ChainID: 7777, Timestamp: 1_700_000_000, GasLimit: 30_000_000, BlockPeriod: 1,
 		MinGasPrice: (*math.HexOrDecimal256)(gwei),
-		Validators:  []Validator{{Address: val.Address(), Alg: pub.Alg.String(), PubKey: hex.EncodeToString(pub.Bytes)}},
+		Validators:  []Validator{genVal(val)},
 		Alloc:       map[common.Address]GenesisAccount{},
 	}
 	for _, a := range funded {
 		g.Alloc[a] = GenesisAccount{Balance: (*math.HexOrDecimal256)(new(big.Int).Mul(big.NewInt(1000), big.NewInt(1e18)))}
 	}
 	return g
+}
+
+// certify signs round-0 precommits for b with the given validator keys.
+func certify(t testing.TB, bc *BlockChain, b *types.Block, keys ...*pq.PrivateKey) *types.CommitCert {
+	vs, err := bc.ValidatorSetAt(b.Number())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &types.CommitCert{Height: b.Number(), BlockHash: b.Hash()}
+	msg := types.VoteSignBytes(bc.Config().ChainID, types.Precommit, b.Number(), 0, b.Hash())
+	for _, k := range keys {
+		sig, err := k.Sign(types.DomainVote, msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Sigs = append(c.Sigs, types.CommitSig{Index: uint32(vs.Index(k.Address())), Sig: sig})
+	}
+	return c
+}
+
+// produce builds, certifies and inserts one block.
+func produce(t testing.TB, bc *BlockChain, proposer *pq.PrivateKey, txs []*types.Transaction, signers ...*pq.PrivateKey) *types.Block {
+	res, err := bc.BuildBlock(bc.CurrentBlock().Time()+1, txs, proposer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bc.InsertBlock(res.Block, certify(t, bc, res.Block, signers...)); err != nil {
+		t.Fatal(err)
+	}
+	return res.Block
 }
 
 func transfer(t testing.TB, k *pq.PrivateKey, nonce uint64, to common.Address, value *big.Int) *types.Transaction {
@@ -74,7 +108,7 @@ func TestTransfersEndToEnd(t *testing.T) {
 		transfer(t, alice, 1, bob, one), // duplicate nonce: must be dropped
 	}
 	parent := bc.CurrentBlock()
-	res, err := bc.BuildBlock(parent, parent.Time()+1, txs, val)
+	res, err := bc.BuildBlock(parent.Time()+1, txs, val)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +118,7 @@ func TestTransfersEndToEnd(t *testing.T) {
 	if len(res.Dropped) != 1 {
 		t.Fatalf("dropped %d, want 1", len(res.Dropped))
 	}
-	if err := bc.InsertBlock(res.Block); err != nil {
+	if err := bc.InsertBlock(res.Block, certify(t, bc, res.Block, val)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -139,33 +173,46 @@ func TestRejectInvalidBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := bc.CurrentBlock()
-	res, err := bc.BuildBlock(parent, parent.Time()+1, []*types.Transaction{transfer(t, alice, 0, other.Address(), big.NewInt(5))}, val)
+	res, err := bc.BuildBlock(parent.Time()+1, []*types.Transaction{transfer(t, alice, 0, other.Address(), big.NewInt(5))}, val)
 	if err != nil {
 		t.Fatal(err)
 	}
 	good := res.Block
 
+	cert := certify(t, bc, good, val)
 	// Non-validator cannot build.
-	if _, err := bc.BuildBlock(parent, parent.Time()+1, nil, other); err == nil {
+	if _, err := bc.BuildBlock(parent.Time()+1, nil, other); err == nil {
 		t.Fatal("non-validator built a block")
+	}
+	// No certificate / certificate signed by a non-validator / for another block.
+	if err := bc.InsertBlock(good, nil); err == nil {
+		t.Fatal("accepted block without certificate")
+	}
+	if err := bc.InsertBlock(good, certify(t, bc, good)); err == nil {
+		t.Fatal("accepted empty certificate")
+	}
+	badCert := *cert
+	badCert.Sigs = []types.CommitSig{{Index: 0, Sig: cert.Sigs[0].Sig[:len(cert.Sigs[0].Sig)-1]}}
+	if err := bc.InsertBlock(good, &badCert); err == nil {
+		t.Fatal("accepted truncated certificate signature")
 	}
 	// Seal by a different key over the same header.
 	forged, _ := types.SealBlock(good, other)
-	if err := bc.InsertBlock(forged); err == nil {
+	if err := bc.InsertBlock(forged, cert); err == nil {
 		t.Fatal("accepted block sealed by wrong key")
 	}
 	// Tampered state root (re-sealed by the real validator still fails execution check).
 	h := good.Header()
 	h.StateRoot = common.Hash{1}
 	bad, _ := types.SealBlock(types.NewBlock(h, good.Transactions()), val)
-	if err := bc.InsertBlock(bad); err == nil {
+	if err := bc.InsertBlock(bad, certify(t, bc, bad, val)); err == nil {
 		t.Fatal("accepted wrong state root")
 	}
 	// Too early timestamp.
 	h = good.Header()
 	h.Time = parent.Time()
 	early, _ := types.SealBlock(types.NewBlock(h, good.Transactions()), val)
-	if err := bc.InsertBlock(early); err == nil {
+	if err := bc.InsertBlock(early, certify(t, bc, early, val)); err == nil {
 		t.Fatal("accepted early block")
 	}
 	// Signature bytes corrupted after RLP round trip.
@@ -179,11 +226,11 @@ func TestRejectInvalidBlocks(t *testing.T) {
 	}
 	s := dec.Seal()
 	s.Sig[10] ^= 0xff
-	if err := bc.InsertBlock(dec.WithSeal(s)); err == nil {
+	if err := bc.InsertBlock(dec.WithSeal(s), cert); err == nil {
 		t.Fatal("accepted corrupted seal")
 	}
 	// The genuine block is accepted.
-	if err := bc.InsertBlock(good); err != nil {
+	if err := bc.InsertBlock(good, cert); err != nil {
 		t.Fatal(err)
 	}
 }

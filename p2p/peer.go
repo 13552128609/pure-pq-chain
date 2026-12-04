@@ -19,6 +19,8 @@ const (
 	msgBlocks     byte = 0x12
 	msgNewBlock   byte = 0x13
 	msgTxs        byte = 0x14
+	msgProposal   byte = 0x15
+	msgVote       byte = 0x16
 	msgDisconnect byte = 0x1f
 )
 
@@ -86,6 +88,7 @@ type Peer struct {
 	head     atomic.Uint64
 	knownTx  *knownSet
 	knownBlk *knownSet
+	knownCon *knownSet
 	queue    chan outMsg
 	closed   chan struct{}
 	once     sync.Once
@@ -94,7 +97,7 @@ type Peer struct {
 func newPeer(c *conn, res *handshakeResult, inbound bool) *Peer {
 	return &Peer{
 		c: c, trusted: res.Trusted, id: res.ID, addr: c.fd.RemoteAddr(), inbound: inbound,
-		knownTx: newKnownSet(), knownBlk: newKnownSet(),
+		knownTx: newKnownSet(), knownBlk: newKnownSet(), knownCon: newKnownSet(),
 		queue: make(chan outMsg, sendQueueSize), closed: make(chan struct{}),
 	}
 }
@@ -162,10 +165,10 @@ func (p *Peer) sendTxs(txs []*types.Transaction) {
 	}
 }
 
-func (p *Peer) sendNewBlock(b *types.Block) {
-	if p.knownBlk.Has(b.Hash()) {
+func (p *Peer) sendNewBlock(bc *types.BlockAndCert) {
+	if p.knownBlk.Has(bc.Block.Hash()) {
 		return
 	}
-	p.knownBlk.Add(b.Hash())
-	p.send(msgNewBlock, b)
+	p.knownBlk.Add(bc.Block.Hash())
+	p.send(msgNewBlock, bc)
 }

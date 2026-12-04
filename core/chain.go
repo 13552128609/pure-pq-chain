@@ -4,9 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sync"
-	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -30,7 +28,14 @@ var (
 	prefBlock   = []byte("pq/b/") // hash -> block rlp
 	prefReceipt = []byte("pq/r/") // hash -> receipts rlp
 	prefTxLoc   = []byte("pq/t/") // txhash -> (blockhash, index)
+	prefCert    = []byte("pq/c/") // num -> commit certificate rlp
+	prefValset  = []byte("pq/v/") // epoch -> validator set rlp
+	prefPending = []byte("pq/p/") // epoch -> pending validator changes rlp
 )
+
+func u64Key(p []byte, n uint64) []byte {
+	return binary.BigEndian.AppendUint64(append([]byte{}, p...), n)
+}
 
 func numKey(n uint64) []byte {
 	k := append([]byte{}, prefNum...)
@@ -57,8 +62,11 @@ type BlockChain struct {
 	tdb     *triedb.Database
 	sdb     state.Database
 
-	mu   sync.RWMutex
-	head *types.Block
+	mu      sync.RWMutex
+	head    *types.Block
+	vsMu    sync.Mutex
+	valsets map[uint64]*ValidatorSet // epoch -> set (cache of prefValset), guarded by vsMu
+	pending []types.ValidatorChange  // accepted changes in the head's epoch
 
 	subMu sync.Mutex
 	subs  []chan ChainHeadEvent
@@ -89,6 +97,7 @@ func NewBlockChain(db ethdb.Database, g *Genesis) (*BlockChain, error) {
 		db:      db,
 		tdb:     tdb,
 		sdb:     state.NewDatabase(tdb, state.NewCodeDB(db)),
+		valsets: map[uint64]*ValidatorSet{},
 	}
 	gjson, _ := json.Marshal(g)
 
@@ -105,7 +114,13 @@ func NewBlockChain(db ethdb.Database, g *Genesis) (*BlockChain, error) {
 		if err := tdb.Commit(gb.StateRoot(), false); err != nil {
 			return nil, err
 		}
-		if err := bc.writeBlock(gb, nil); err != nil {
+		vs, err := g.ValidatorSet()
+		if err != nil {
+			return nil, err
+		}
+		batch := db.NewBatch()
+		bc.putValset(batch, 0, vs)
+		if err := bc.writeBlock(batch, gb, nil, nil); err != nil {
 			return nil, err
 		}
 		if err := db.Put(keyGenesis, gjson); err != nil {
@@ -123,6 +138,9 @@ func NewBlockChain(db ethdb.Database, g *Genesis) (*BlockChain, error) {
 		return nil, errors.New("head block missing from database")
 	}
 	bc.head = head
+	if err := bc.loadPending(); err != nil {
+		return nil, err
+	}
 	return bc, nil
 }
 
@@ -222,119 +240,6 @@ func (bc *BlockChain) GetReceipt(h common.Hash) *types.Receipt {
 		return nil
 	}
 	return rs[idx]
-}
-
-// VerifyHeader checks a header against its parent and the validator set.
-func (bc *BlockChain) VerifyHeader(b *types.Block, parent *types.Block) error {
-	h := b.Header()
-	if h.ParentHash != parent.Hash() || h.Number != parent.Number()+1 {
-		return fmt.Errorf("block %d does not extend head %d", h.Number, parent.Number())
-	}
-	if h.Time < parent.Time()+bc.cfg.BlockPeriod {
-		return fmt.Errorf("block time %d too early (parent %d, period %d)", h.Time, parent.Time(), bc.cfg.BlockPeriod)
-	}
-	if h.Time > uint64(time.Now().Unix())+MaxFutureDrift {
-		return fmt.Errorf("block time %d too far in the future", h.Time)
-	}
-	if want := bc.cfg.ProposerFor(h.Number); h.Proposer != want {
-		return fmt.Errorf("wrong proposer %s, expected %s", h.Proposer, want)
-	}
-	if h.GasLimit != parent.Header().GasLimit {
-		return errors.New("gas limit change not allowed")
-	}
-	if h.GasUsed > h.GasLimit {
-		return errors.New("gas used exceeds gas limit")
-	}
-	if len(h.Extra) > 32 {
-		return errors.New("extra data too long")
-	}
-	if b.Size() > MaxBlockSize {
-		return errors.New("block too large")
-	}
-	if types.DeriveRoot(b.Transactions()) != h.TxRoot {
-		return errors.New("tx root mismatch")
-	}
-	// Seal key must be the registered key for the proposer.
-	s := b.Seal()
-	reg := bc.cfg.ValKeys[h.Proposer]
-	if uint8(reg.Alg) != s.Alg || string(reg.Bytes) != string(s.PubKey) {
-		return errors.New("seal key is not the registered validator key")
-	}
-	return b.VerifySeal()
-}
-
-// InsertBlock validates and executes b on top of the current head and makes
-// it the new head.
-func (bc *BlockChain) InsertBlock(b *types.Block) error {
-	bc.mu.Lock()
-	defer bc.mu.Unlock()
-
-	parent := bc.head
-	if b.Number() <= parent.Number() {
-		if known := bc.GetBlockByNumber(b.Number()); known != nil && known.Hash() == b.Hash() {
-			return ErrKnownBlock
-		}
-	}
-	if err := bc.VerifyHeader(b, parent); err != nil {
-		return err
-	}
-	sdb, err := bc.StateAt(parent.StateRoot())
-	if err != nil {
-		return err
-	}
-	receipts, gasUsed, err := ProcessBlock(bc.cfg, sdb, b)
-	if err != nil {
-		return err
-	}
-	h := b.Header()
-	if gasUsed != h.GasUsed {
-		return fmt.Errorf("gas used mismatch: header %d, computed %d", h.GasUsed, gasUsed)
-	}
-	if r := types.DeriveRoot(receipts); r != h.ReceiptRoot {
-		return fmt.Errorf("receipt root mismatch")
-	}
-	root, err := sdb.Commit(Rules, h.Number)
-	if err != nil {
-		return err
-	}
-	if root != h.StateRoot {
-		return fmt.Errorf("state root mismatch: header %s, computed %s", h.StateRoot, root)
-	}
-	if err := bc.tdb.Commit(root, false); err != nil {
-		return err
-	}
-	if err := bc.writeBlock(b, receipts); err != nil {
-		return err
-	}
-	bc.head = b
-	bc.notify(b)
-	return nil
-}
-
-func (bc *BlockChain) writeBlock(b *types.Block, receipts types.Receipts) error {
-	batch := bc.db.NewBatch()
-	enc, err := rlp.EncodeToBytes(b)
-	if err != nil {
-		return err
-	}
-	h := b.Hash()
-	batch.Put(hashKey(prefBlock, h), enc)
-	batch.Put(numKey(b.Number()), h[:])
-	rs := receipts
-	if rs == nil {
-		rs = types.Receipts{}
-	}
-	renc, err := rlp.EncodeToBytes(rs)
-	if err != nil {
-		return err
-	}
-	batch.Put(hashKey(prefReceipt, h), renc)
-	for i, tx := range b.Transactions() {
-		loc, _ := rlp.EncodeToBytes(&txLoc{Block: h, Index: uint64(i)})
-		batch.Put(hashKey(prefTxLoc, tx.Hash()), loc)
-	}
-	batch.Put(keyHead, h[:])
-	return batch.Write()
 }
 
 // SubscribeChainHead returns a channel receiving every new head.

@@ -68,7 +68,11 @@ type Server struct {
 	peers map[*Peer]struct{}
 	ln    net.Listener
 
-	syncMu sync.Mutex // one block download at a time
+	sync syncState
+
+	consMu    sync.RWMutex
+	consensus Consensus
+	seenCons  *knownSet
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -96,13 +100,23 @@ func NewServer(cfg Config, chain *core.BlockChain, pool *txpool.Pool) *Server {
 	}
 	return &Server{
 		cfg: cfg, chain: chain, pool: pool, log: cfg.Logger,
-		peers: map[*Peer]struct{}{},
+		peers:    map[*Peer]struct{}{},
+		seenCons: newKnownSet(),
 		hs: &HandshakeConfig{
 			ChainID: chain.Config().ChainID.Uint64(),
 			Genesis: chain.GetBlockByNumber(0).Hash(),
 			NodeKey: cfg.NodeKey,
 			PSK:     cfg.PSK,
-			Allowed: func(id NodeID) bool { return allowed[id] },
+			// Trusted links: locally configured nodes (own sentries) plus the
+			// node IDs of the current on-chain validator set — the validator
+			// allowlist is never distributed by hand.
+			Allowed: func(id NodeID) bool {
+				if allowed[id] {
+					return true
+				}
+				vs := chain.CurrentValidators()
+				return vs != nil && vs.HasNode(id)
+			},
 		},
 	}
 }
@@ -286,7 +300,7 @@ func (s *Server) handle(p *Peer, code byte, payload []byte) error {
 		}
 		p.head.Store(m.Head)
 		if m.Head > s.chain.CurrentBlock().Number() {
-			go s.syncWith(p)
+			s.syncWith(p)
 		}
 
 	case msgGetBlocks:
@@ -294,35 +308,21 @@ func (s *Server) handle(p *Peer, code byte, payload []byte) error {
 		if rlp.DecodeBytes(payload, &m) != nil {
 			return errProtocol
 		}
-		if m.Count > maxBlocksPerReq {
-			m.Count = maxBlocksPerReq
-		}
-		var (
-			out  []*types.Block
-			size uint64
-		)
-		for n := m.From; n < m.From+m.Count; n++ {
-			b := s.chain.GetBlockByNumber(n)
-			if b == nil || size+b.Size() > MaxFrameSize-64*1024 {
-				break
-			}
-			size += b.Size()
-			out = append(out, b)
-		}
-		p.send(msgBlocks, out)
+		p.send(msgBlocks, s.chain.SyncRange(m.From, MaxFrameSize-1024*1024))
 
 	case msgBlocks:
-		var blocks []*types.Block
-		if rlp.DecodeBytes(payload, &blocks) != nil {
+		var run []types.BlockAndCert
+		if rlp.DecodeBytes(payload, &run) != nil {
 			return errProtocol
 		}
-		return s.importBlocks(p, blocks)
+		return s.onBlocks(p, run)
 
 	case msgNewBlock:
-		b := new(types.Block)
-		if rlp.DecodeBytes(payload, b) != nil {
+		var bc types.BlockAndCert
+		if rlp.DecodeBytes(payload, &bc) != nil || bc.Block == nil {
 			return errProtocol
 		}
+		b := bc.Block
 		p.knownBlk.Add(b.Hash())
 		if b.Number() > p.Head() {
 			p.head.Store(b.Number())
@@ -330,18 +330,22 @@ func (s *Server) handle(p *Peer, code byte, payload []byte) error {
 		head := s.chain.CurrentBlock().Number()
 		switch {
 		case b.Number() <= head:
-			// already have (or competing old block): ignore
 		case b.Number() == head+1:
-			if err := s.chain.InsertBlock(b); err != nil && !errors.Is(err, core.ErrKnownBlock) {
+			if err := s.chain.InsertBlock(b, bc.Cert); err != nil && !errors.Is(err, core.ErrKnownBlock) {
 				if b.ParentHash() == s.chain.CurrentBlock().Hash() {
-					// Extends our head but is invalid: the peer relayed garbage.
 					s.log.Warn("invalid block from peer", "peer", p.String(), "number", b.Number(), "err", err)
 					return errProtocol
 				}
 			}
 		default:
-			go s.syncWith(p)
+			s.syncWith(p)
 		}
+
+	case msgProposal, msgVote:
+		if !p.trusted {
+			return errProtocol // consensus traffic only on authenticated validator links
+		}
+		return s.onConsensus(p, code, payload)
 
 	case msgTxs:
 		var txs []*types.Transaction
@@ -370,38 +374,109 @@ func (s *Server) handle(p *Peer, code byte, payload []byte) error {
 	return nil
 }
 
-// syncWith downloads blocks from p until we reach its head.
+// syncState tracks the single in-flight block download.
+type syncState struct {
+	mu       sync.Mutex
+	peer     *Peer
+	buf      []types.BlockAndCert // downloaded, waiting for a run-ending certificate
+	inflight bool
+	deadline time.Time
+}
+
+// syncWith starts downloading from p if it is ahead and no sync is running.
 func (s *Server) syncWith(p *Peer) {
-	if !s.syncMu.TryLock() {
-		return // a sync is already running
+	s.sync.mu.Lock()
+	defer s.sync.mu.Unlock()
+	if s.sync.inflight && time.Now().Before(s.sync.deadline) {
+		return
 	}
-	defer s.syncMu.Unlock()
 	head := s.chain.CurrentBlock().Number()
 	if p.Head() <= head {
 		return
 	}
-	s.log.Info("syncing", "peer", p.String(), "from", head+1, "target", p.Head())
-	p.send(msgGetBlocks, &getBlocksMsg{From: head + 1, Count: maxBlocksPerReq})
+	if s.sync.peer != p {
+		s.sync.buf = nil
+	}
+	s.sync.peer = p
+	s.requestNextLocked(head)
 }
 
-func (s *Server) importBlocks(p *Peer, blocks []*types.Block) error {
-	for _, b := range blocks {
-		p.knownBlk.Add(b.Hash())
-		head := s.chain.CurrentBlock()
-		if b.Number() <= head.Number() {
-			continue
-		}
-		if err := s.chain.InsertBlock(b); err != nil {
-			if errors.Is(err, core.ErrKnownBlock) {
-				continue
-			}
-			s.log.Warn("sync: invalid block", "peer", p.String(), "number", b.Number(), "err", err)
+func (s *Server) requestNextLocked(head uint64) {
+	from := head + 1 + uint64(len(s.sync.buf))
+	s.sync.inflight = true
+	s.sync.deadline = time.Now().Add(15 * time.Second)
+	s.log.Debug("sync request", "peer", s.sync.peer.String(), "from", from, "target", s.sync.peer.Head())
+	s.sync.peer.send(msgGetBlocks, &getBlocksMsg{From: from, Count: maxBlocksPerReq})
+}
+
+// onBlocks buffers a downloaded run and imports every prefix that ends with
+// a commit certificate (earlier blocks are proven through parent hashes).
+func (s *Server) onBlocks(p *Peer, run []types.BlockAndCert) error {
+	s.sync.mu.Lock()
+	defer s.sync.mu.Unlock()
+	if p != s.sync.peer {
+		return nil // unsolicited
+	}
+	s.sync.inflight = false
+	if len(run) == 0 {
+		return nil
+	}
+	head := s.chain.CurrentBlock().Number()
+	// Drop what we already have (another path may have advanced the head).
+	for len(s.sync.buf) > 0 && s.sync.buf[0].Block.Number() <= head {
+		s.sync.buf = s.sync.buf[1:]
+	}
+	want := head + 1 + uint64(len(s.sync.buf))
+	for len(run) > 0 && run[0].Block.Number() < want {
+		run = run[1:]
+	}
+	if len(run) == 0 || run[0].Block.Number() != want {
+		s.sync.buf = nil
+		return nil
+	}
+	for _, x := range run {
+		if x.Block == nil {
 			return errProtocol
 		}
+		p.knownBlk.Add(x.Block.Hash())
 	}
-	// Keep going if the peer is still ahead.
-	if len(blocks) > 0 && p.Head() > s.chain.CurrentBlock().Number() {
-		go s.syncWith(p)
+	s.sync.buf = append(s.sync.buf, run...)
+	if len(s.sync.buf) > 4*core.CertInterval {
+		s.log.Warn("sync: peer sent too many blocks without a certificate", "peer", p.String())
+		s.sync.buf = nil
+		return errProtocol
+	}
+	last := -1
+	for i, x := range s.sync.buf {
+		if x.Cert != nil {
+			last = i
+		}
+	}
+	if last >= 0 {
+		// Import epoch by epoch: InsertChain refuses runs crossing a boundary.
+		cfg := s.chain.Config()
+		chunk := s.sync.buf[:last+1]
+		for len(chunk) > 0 {
+			end := len(chunk) - 1
+			for i, x := range chunk {
+				if cfg.IsEpochEnd(x.Block.Number()) {
+					end = i
+					break
+				}
+			}
+			n, err := s.chain.InsertChain(chunk[:end+1])
+			if err != nil {
+				s.log.Warn("sync: invalid blocks", "peer", p.String(), "imported", n, "err", err)
+				s.sync.buf = nil
+				return errProtocol
+			}
+			chunk = chunk[end+1:]
+		}
+		s.sync.buf = s.sync.buf[last+1:]
+	}
+	head = s.chain.CurrentBlock().Number()
+	if p.Head() > head+uint64(len(s.sync.buf)) || (len(s.sync.buf) > 0 && last < 0) {
+		s.requestNextLocked(head)
 	}
 	return nil
 }
@@ -414,8 +489,9 @@ func (s *Server) broadcastBlocks() {
 		case <-s.ctx.Done():
 			return
 		case ev := <-ch:
+			bc := &types.BlockAndCert{Block: ev.Block, Cert: s.chain.GetCommitCert(ev.Block.Number())}
 			for _, p := range s.Peers() {
-				p.sendNewBlock(ev.Block)
+				p.sendNewBlock(bc)
 			}
 		}
 	}

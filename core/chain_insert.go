@@ -1,0 +1,396 @@
+package core
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/ethdb"
+	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/wanchain/pure-pq-chain/core/types"
+)
+
+// ---------------------------------------------------------------- validator sets
+
+func (bc *BlockChain) putValset(w ethdb.KeyValueWriter, epoch uint64, vs *ValidatorSet) {
+	enc, _ := rlp.EncodeToBytes(vs.Validators)
+	w.Put(u64Key(prefValset, epoch), enc)
+	bc.vsMu.Lock()
+	bc.valsets[epoch] = vs
+	bc.vsMu.Unlock()
+}
+
+// ValidatorSetForEpoch returns the set of epoch e, if known.
+func (bc *BlockChain) ValidatorSetForEpoch(e uint64) (*ValidatorSet, error) {
+	bc.vsMu.Lock()
+	defer bc.vsMu.Unlock()
+	if vs, ok := bc.valsets[e]; ok {
+		return vs, nil
+	}
+	data, err := bc.db.Get(u64Key(prefValset, e))
+	if err != nil || len(data) == 0 {
+		return nil, fmt.Errorf("validator set for epoch %d not known yet", e)
+	}
+	var recs []types.ValidatorRecord
+	if err := rlp.DecodeBytes(data, &recs); err != nil {
+		return nil, err
+	}
+	vs, err := NewValidatorSet(recs)
+	if err != nil {
+		return nil, err
+	}
+	bc.valsets[e] = vs
+	return vs, nil
+}
+
+// ValidatorSetAt returns the validator set that signs block h.
+func (bc *BlockChain) ValidatorSetAt(h uint64) (*ValidatorSet, error) {
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
+	return bc.ValidatorSetForEpoch(bc.cfg.EpochOf(h))
+}
+
+// CurrentValidators returns the set that signs the next block.
+func (bc *BlockChain) CurrentValidators() *ValidatorSet {
+	vs, _ := bc.ValidatorSetAt(bc.CurrentBlock().Number() + 1)
+	return vs
+}
+
+// PendingValidatorChanges returns changes accepted in the current epoch.
+func (bc *BlockChain) PendingValidatorChanges() []types.ValidatorChange {
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
+	return append([]types.ValidatorChange(nil), bc.pending...)
+}
+
+func (bc *BlockChain) loadPending() error {
+	next := bc.head.Number() + 1
+	if bc.cfg.IsEpochEnd(bc.head.Number()) || bc.head.Number() == 0 {
+		bc.pending = nil
+		return nil
+	}
+	data, err := bc.db.Get(u64Key(prefPending, bc.cfg.EpochOf(next)))
+	if err != nil || len(data) == 0 {
+		bc.pending = nil
+		return nil
+	}
+	return rlp.DecodeBytes(data, &bc.pending)
+}
+
+// blockContext builds the execution context for block number n on top of
+// the head (must hold bc.mu).
+func (bc *BlockChain) blockContext(n uint64) (*BlockContext, error) {
+	epoch := bc.cfg.EpochOf(n)
+	vs, err := bc.ValidatorSetForEpoch(epoch)
+	if err != nil {
+		return nil, err
+	}
+	var pending []types.ValidatorChange
+	if bc.cfg.EpochOf(bc.head.Number()) == epoch && bc.head.Number() != 0 {
+		pending = append(pending, bc.pending...)
+	}
+	return &BlockContext{Cfg: bc.cfg, Valset: vs, Epoch: epoch, Pending: pending}, nil
+}
+
+// ---------------------------------------------------------------- certificates
+
+// GetCommitCert returns the stored certificate of block n (nil if pruned).
+func (bc *BlockChain) GetCommitCert(n uint64) *types.CommitCert {
+	data, err := bc.db.Get(u64Key(prefCert, n))
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	c := new(types.CommitCert)
+	if rlp.DecodeBytes(data, c) != nil {
+		return nil
+	}
+	return c
+}
+
+// ---------------------------------------------------------------- validation
+
+// VerifyHeader checks b against its parent and the epoch's validator set.
+func (bc *BlockChain) verifyHeader(b *types.Block, parent *types.Block, vs *ValidatorSet) error {
+	h := b.Header()
+	if h.ParentHash != parent.Hash() || h.Number != parent.Number()+1 {
+		return fmt.Errorf("block %d does not extend head %d", h.Number, parent.Number())
+	}
+	if h.Time < parent.Time()+bc.cfg.BlockPeriod {
+		return fmt.Errorf("block time %d too early (parent %d, period %d)", h.Time, parent.Time(), bc.cfg.BlockPeriod)
+	}
+	if h.ValidatorsHash != vs.Hash() {
+		return errors.New("validators hash mismatch")
+	}
+	if h.GasLimit != parent.Header().GasLimit {
+		return errors.New("gas limit change not allowed")
+	}
+	if h.GasUsed > h.GasLimit {
+		return errors.New("gas used exceeds gas limit")
+	}
+	if len(h.Extra) > 32 {
+		return errors.New("extra data too long")
+	}
+	if b.Size() > MaxBlockSize {
+		return errors.New("block too large")
+	}
+	if types.DeriveRoot(b.Transactions()) != h.TxRoot {
+		return errors.New("tx root mismatch")
+	}
+	// The builder must be a validator and seal with its registered key.
+	rec, ok := vs.Get(h.Proposer)
+	if !ok {
+		return fmt.Errorf("block builder %s is not a validator", h.Proposer)
+	}
+	s := b.Seal()
+	if rec.Alg != s.Alg || string(rec.PubKey) != string(s.PubKey) {
+		return errors.New("seal key is not the registered validator key")
+	}
+	return b.VerifySeal()
+}
+
+// execute runs b on the parent state and checks all post-state commitments.
+func (bc *BlockChain) execute(b *types.Block, parent *types.Block, ctx *BlockContext) (*state.StateDB, types.Receipts, error) {
+	sdb, err := bc.StateAt(parent.StateRoot())
+	if err != nil {
+		return nil, nil, err
+	}
+	receipts, gasUsed, err := ProcessBlock(ctx, sdb, b)
+	if err != nil {
+		return nil, nil, err
+	}
+	h := b.Header()
+	if gasUsed != h.GasUsed {
+		return nil, nil, fmt.Errorf("gas used mismatch: header %d, computed %d", h.GasUsed, gasUsed)
+	}
+	if r := types.DeriveRoot(receipts); r != h.ReceiptRoot {
+		return nil, nil, errors.New("receipt root mismatch")
+	}
+	if root := sdb.IntermediateRoot(Rules); root != h.StateRoot {
+		return nil, nil, fmt.Errorf("state root mismatch: header %s, computed %s", h.StateRoot, root)
+	}
+	return sdb, receipts, nil
+}
+
+// ValidateProposal fully checks a proposed block extending the head (header,
+// seal, transactions, state root) without writing anything. Validators run
+// it before prevoting.
+func (bc *BlockChain) ValidateProposal(b *types.Block) error {
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
+	parent := bc.head
+	ctx, err := bc.blockContext(parent.Number() + 1)
+	if err != nil {
+		return err
+	}
+	if err := bc.verifyHeader(b, parent, ctx.Valset); err != nil {
+		return err
+	}
+	if b.Time() > uint64(time.Now().Unix())+MaxFutureDrift {
+		return fmt.Errorf("block time %d too far in the future", b.Time())
+	}
+	_, _, err = bc.execute(b, parent, ctx)
+	return err
+}
+
+// ---------------------------------------------------------------- insertion
+
+// InsertBlock validates b together with its commit certificate and makes
+// it the new head.
+func (bc *BlockChain) InsertBlock(b *types.Block, cert *types.CommitCert) error {
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
+	if known := bc.knownLocked(b); known {
+		return ErrKnownBlock
+	}
+	vs, err := bc.ValidatorSetForEpoch(bc.cfg.EpochOf(b.Number()))
+	if err != nil {
+		return err
+	}
+	if err := vs.VerifyCommit(bc.cfg.ChainID, b.Number(), b.Hash(), cert); err != nil {
+		return err
+	}
+	return bc.insertLocked(b, cert)
+}
+
+// InsertChain imports a contiguous run of committed blocks whose LAST block
+// carries a certificate; earlier blocks are authenticated through the
+// parent-hash chain (their own certificates may have been pruned). The run
+// must not cross an epoch boundary except at its very end.
+func (bc *BlockChain) InsertChain(run []types.BlockAndCert) (int, error) {
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
+	// Skip blocks we already have.
+	for len(run) > 0 && run[0].Block.Number() <= bc.head.Number() {
+		if !bc.knownLocked(run[0].Block) {
+			return 0, errors.New("sync run conflicts with local chain")
+		}
+		run = run[1:]
+	}
+	if len(run) == 0 {
+		return 0, nil
+	}
+	last := run[len(run)-1]
+	if last.Cert == nil {
+		return 0, errors.New("sync run must end with a commit certificate")
+	}
+	epoch := bc.cfg.EpochOf(run[0].Block.Number())
+	if bc.cfg.EpochOf(last.Block.Number()) != epoch {
+		return 0, errors.New("sync run crosses an epoch boundary")
+	}
+	for i, bc2 := range run {
+		want := bc.head.Number() + 1 + uint64(i)
+		if bc2.Block.Number() != want {
+			return 0, errors.New("sync run is not contiguous")
+		}
+		if i > 0 && bc2.Block.ParentHash() != run[i-1].Block.Hash() {
+			return 0, errors.New("sync run has a broken parent link")
+		}
+	}
+	vs, err := bc.ValidatorSetForEpoch(epoch)
+	if err != nil {
+		return 0, err
+	}
+	if err := vs.VerifyCommit(bc.cfg.ChainID, last.Block.Number(), last.Block.Hash(), last.Cert); err != nil {
+		return 0, err
+	}
+	for i, x := range run {
+		cert := x.Cert
+		if cert != nil && i != len(run)-1 {
+			if vs.VerifyCommit(bc.cfg.ChainID, x.Block.Number(), x.Block.Hash(), cert) != nil {
+				cert = nil // do not store an invalid intermediate certificate
+			}
+		}
+		if err := bc.insertLocked(x.Block, cert); err != nil {
+			return i, err
+		}
+	}
+	return len(run), nil
+}
+
+func (bc *BlockChain) knownLocked(b *types.Block) bool {
+	if b.Number() > bc.head.Number() {
+		return false
+	}
+	known := bc.GetBlockByNumber(b.Number())
+	return known != nil && known.Hash() == b.Hash()
+}
+
+// insertLocked executes and writes b. cert may be nil only when b is
+// authenticated by a later certificate (InsertChain).
+func (bc *BlockChain) insertLocked(b *types.Block, cert *types.CommitCert) error {
+	parent := bc.head
+	ctx, err := bc.blockContext(parent.Number() + 1)
+	if err != nil {
+		return err
+	}
+	if err := bc.verifyHeader(b, parent, ctx.Valset); err != nil {
+		return err
+	}
+	sdb, receipts, err := bc.execute(b, parent, ctx)
+	if err != nil {
+		return err
+	}
+	root, err := sdb.Commit(Rules, b.Number())
+	if err != nil {
+		return err
+	}
+	if err := bc.tdb.Commit(root, false); err != nil {
+		return err
+	}
+
+	batch := bc.db.NewBatch()
+	n := b.Number()
+	epoch := ctx.Epoch
+	// Validator set bookkeeping.
+	if bc.cfg.IsEpochEnd(n) {
+		next, err := ctx.Valset.Apply(ctx.Pending)
+		if err != nil {
+			return fmt.Errorf("applying validator changes: %w", err)
+		}
+		bc.putValset(batch, epoch+1, next)
+		batch.Delete(u64Key(prefPending, epoch))
+	} else if len(ctx.Pending) > 0 {
+		enc, _ := rlp.EncodeToBytes(ctx.Pending)
+		batch.Put(u64Key(prefPending, epoch), enc)
+	}
+	// Certificate bookkeeping: keep anchors and the head; prune the old head's.
+	if cert != nil {
+		enc, _ := rlp.EncodeToBytes(cert)
+		batch.Put(u64Key(prefCert, n), enc)
+	}
+	if p := parent.Number(); p > 0 && !bc.cfg.IsAnchor(p) {
+		batch.Delete(u64Key(prefCert, p))
+	}
+	if err := bc.writeBlock(batch, b, receipts, nil); err != nil {
+		return err
+	}
+	bc.head = b
+	if bc.cfg.IsEpochEnd(n) {
+		bc.pending = nil
+	} else {
+		bc.pending = ctx.Pending
+	}
+	bc.notify(b)
+	return nil
+}
+
+func (bc *BlockChain) writeBlock(batch ethdb.Batch, b *types.Block, receipts types.Receipts, _ *types.CommitCert) error {
+	enc, err := rlp.EncodeToBytes(b)
+	if err != nil {
+		return err
+	}
+	h := b.Hash()
+	batch.Put(hashKey(prefBlock, h), enc)
+	batch.Put(numKey(b.Number()), h[:])
+	rs := receipts
+	if rs == nil {
+		rs = types.Receipts{}
+	}
+	renc, err := rlp.EncodeToBytes(rs)
+	if err != nil {
+		return err
+	}
+	batch.Put(hashKey(prefReceipt, h), renc)
+	for i, tx := range b.Transactions() {
+		loc, _ := rlp.EncodeToBytes(&txLoc{Block: h, Index: uint64(i)})
+		batch.Put(hashKey(prefTxLoc, tx.Hash()), loc)
+	}
+	batch.Put(keyHead, h[:])
+	return batch.Write()
+}
+
+// SyncRange returns committed blocks starting at from, up to the next anchor
+// (whose certificate is kept) or the head, limited to maxBytes. A receiver
+// buffers runs until one ends with a certificate, then calls InsertChain.
+func (bc *BlockChain) SyncRange(from uint64, maxBytes uint64) []types.BlockAndCert {
+	head := bc.CurrentBlock().Number()
+	if from == 0 || from > head {
+		return nil
+	}
+	end := bc.cfg.NextAnchor(from)
+	if end > head {
+		end = head
+	}
+	var (
+		out  []types.BlockAndCert
+		size uint64
+	)
+	for n := from; n <= end; n++ {
+		b := bc.GetBlockByNumber(n)
+		if b == nil {
+			break
+		}
+		c := bc.GetCommitCert(n)
+		sz := b.Size()
+		if c != nil {
+			sz += uint64(c.Size())
+		}
+		if len(out) > 0 && size+sz > maxBytes {
+			break
+		}
+		size += sz
+		out = append(out, types.BlockAndCert{Block: b, Cert: c})
+	}
+	return out
+}

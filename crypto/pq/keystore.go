@@ -150,3 +150,27 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 	}
 	return cipher.NewGCM(b)
 }
+
+// KeyFilePublic reads the (unencrypted) public key of a keystore file.
+func KeyFilePublic(data []byte) (PublicKey, error) {
+	var f keyFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		return PublicKey{}, err
+	}
+	alg, err := AlgByName(f.Alg)
+	if err != nil {
+		return PublicKey{}, err
+	}
+	b, err := hex.DecodeString(f.PublicKey)
+	if err != nil {
+		return PublicKey{}, err
+	}
+	pub := PublicKey{Alg: alg, Bytes: b}
+	if err := pub.Validate(); err != nil {
+		return PublicKey{}, err
+	}
+	if !strings.EqualFold(pub.Address().Hex(), f.Address) {
+		return PublicKey{}, fmt.Errorf("keystore: public key does not match address")
+	}
+	return pub, nil
+}

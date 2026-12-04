@@ -14,10 +14,18 @@ type BuildResult struct {
 }
 
 // BuildBlock executes candidate txs (already ordered by the pool) on top of
-// parent, skipping invalid ones, and returns a sealed block.
-func (bc *BlockChain) BuildBlock(parent *types.Block, timestamp uint64, txs []*types.Transaction, key *pq.PrivateKey) (*BuildResult, error) {
-	if key.Address() != bc.cfg.ProposerFor(parent.Number()+1) {
-		return nil, errors.New("not the proposer for this height")
+// the head, skipping invalid ones, and returns a block sealed by key. Which
+// validator may propose in which round is decided by the consensus engine.
+func (bc *BlockChain) BuildBlock(timestamp uint64, txs []*types.Transaction, key *pq.PrivateKey) (*BuildResult, error) {
+	bc.mu.RLock()
+	parent := bc.head
+	ctx, err := bc.blockContext(parent.Number() + 1)
+	bc.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	if !ctx.Valset.Contains(key.Address()) {
+		return nil, errors.New("not a validator")
 	}
 	sdb, err := bc.StateAt(parent.StateRoot())
 	if err != nil {
@@ -29,6 +37,8 @@ func (bc *BlockChain) BuildBlock(parent *types.Block, timestamp uint64, txs []*t
 		Time:       timestamp,
 		Proposer:   key.Address(),
 		GasLimit:   parent.Header().GasLimit,
+
+		ValidatorsHash: ctx.Valset.Hash(),
 	}
 	var (
 		included types.Transactions
@@ -46,7 +56,7 @@ func (bc *BlockChain) BuildBlock(parent *types.Block, timestamp uint64, txs []*t
 			break
 		}
 		snap := sdb.Snapshot()
-		r, err := ApplyTransaction(bc.cfg, sdb, header, tx, &cumGas)
+		r, err := ApplyTransaction(ctx, sdb, header, tx, &cumGas)
 		if err != nil {
 			sdb.RevertToSnapshot(snap)
 			if !errors.Is(err, ErrNonceTooHigh) {

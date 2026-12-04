@@ -15,7 +15,7 @@ import (
 )
 
 // MaxTxSize bounds the encoded size of a transaction (signature included).
-const MaxTxSize = 128 * 1024
+const MaxTxSize = 256 * 1024 // room for a validator change carrying 7+ SLH-DSA-128f approvals
 
 var (
 	ErrInvalidSig     = errors.New("invalid transaction signature")

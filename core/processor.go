@@ -8,6 +8,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/holiman/uint256"
 	"github.com/wanchain/pure-pq-chain/core/types"
 )
@@ -60,8 +61,12 @@ func ValidateTxStateless(cfg *Config, tx *types.Transaction) error {
 	if tx.ChainID().Cmp(cfg.ChainID) != 0 {
 		return types.ErrWrongChainID
 	}
-	if tx.To() == nil || tx.DataLen() > 0 {
+	isSys := tx.To() != nil && *tx.To() == types.ValidatorSysAddress
+	if tx.To() == nil || (tx.DataLen() > 0 && !isSys) {
 		return ErrContractsDisabled
+	}
+	if isSys && tx.Value().Sign() != 0 {
+		return errors.New("validator change must not carry value")
 	}
 	if tx.Gas() < IntrinsicGas(tx.Data()) {
 		return ErrIntrinsicGas
@@ -72,11 +77,30 @@ func ValidateTxStateless(cfg *Config, tx *types.Transaction) error {
 	return nil
 }
 
+// BlockContext carries the consensus context a block executes in.
+type BlockContext struct {
+	Cfg     *Config
+	Valset  *ValidatorSet           // validator set of the block's epoch
+	Epoch   uint64                  // the block's epoch
+	Pending []types.ValidatorChange // changes accepted earlier in this epoch (appended to)
+}
+
 // ApplyTransaction executes one transaction against statedb. On error the
 // state is left untouched and the transaction must not be included.
-func ApplyTransaction(cfg *Config, db *state.StateDB, header *types.Header, tx *types.Transaction, cumGas *uint64) (*types.Receipt, error) {
+func ApplyTransaction(ctx *BlockContext, db *state.StateDB, header *types.Header, tx *types.Transaction, cumGas *uint64) (*types.Receipt, error) {
+	cfg := ctx.Cfg
 	if err := ValidateTxStateless(cfg, tx); err != nil {
 		return nil, err
+	}
+	var change *types.ValidatorChange
+	if *tx.To() == types.ValidatorSysAddress {
+		change = new(types.ValidatorChange)
+		if err := rlp.DecodeBytes(tx.Data(), change); err != nil {
+			return nil, fmt.Errorf("bad validator change payload: %w", err)
+		}
+		if err := ctx.Valset.VerifyChange(cfg.ChainID, ctx.Epoch, change, ctx.Pending); err != nil {
+			return nil, err
+		}
 	}
 	if *cumGas+tx.Gas() > header.GasLimit {
 		return nil, ErrGasLimitReached
@@ -116,6 +140,9 @@ func ApplyTransaction(cfg *Config, db *state.StateDB, header *types.Header, tx *
 	fee := new(uint256.Int).Mul(price, uint256.NewInt(gasUsed))
 	db.AddBalance(header.Proposer, fee, tracing.BalanceIncreaseRewardTransactionFee)
 	db.Finalise(Rules)
+	if change != nil {
+		ctx.Pending = append(ctx.Pending, *change)
+	}
 
 	*cumGas += gasUsed
 	return &types.Receipt{
@@ -130,7 +157,7 @@ func ApplyTransaction(cfg *Config, db *state.StateDB, header *types.Header, tx *
 
 // ProcessBlock re-executes every transaction of block on db. Any invalid
 // transaction makes the whole block invalid.
-func ProcessBlock(cfg *Config, db *state.StateDB, block *types.Block) (types.Receipts, uint64, error) {
+func ProcessBlock(ctx *BlockContext, db *state.StateDB, block *types.Block) (types.Receipts, uint64, error) {
 	header := block.Header()
 	var (
 		receipts types.Receipts
@@ -142,7 +169,7 @@ func ProcessBlock(cfg *Config, db *state.StateDB, block *types.Block) (types.Rec
 			return nil, 0, fmt.Errorf("duplicate tx %s", tx.Hash())
 		}
 		seen[tx.Hash()] = true
-		r, err := ApplyTransaction(cfg, db, header, tx, &cumGas)
+		r, err := ApplyTransaction(ctx, db, header, tx, &cumGas)
 		if err != nil {
 			return nil, 0, fmt.Errorf("tx %d (%s): %w", i, tx.Hash(), err)
 		}

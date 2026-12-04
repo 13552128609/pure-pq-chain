@@ -35,6 +35,9 @@ Commands:
   devnet    generate validator/user keys + genesis --out DIR [--validators N] [--accounts M] [--chainid ID] [--period S]
   nodekey   create a P2P node identity key         --out FILE
   psk       create a P2P pre-shared key            --out FILE
+  valset-propose  propose adding/removing a validator  --rpc URL --op add --key NEWVAL.json --node-id ID | --op remove --address ADDR
+  valset-sign     approve a change (current validator) --change change.json --key VALIDATOR.json
+  valset-submit   submit an approved change            --rpc URL --change change.json --key FUNDED.json [--wait]
 
 Passwords come from --password-file, else env PQ_PASSWORD, else a prompt.
 Algorithms: SLH-DSA-SHAKE-128s (default, users), SLH-DSA-SHAKE-128f (validators).
@@ -49,6 +52,7 @@ func main() {
 		"new": cmdNew, "address": cmdAddress, "balance": cmdBalance, "transfer": cmdTransfer,
 		"receipt": cmdReceipt, "info": cmdInfo, "devnet": cmdDevnet,
 		"nodekey": cmdNodeKey, "psk": cmdPSK,
+		"valset-propose": cmdValsetPropose, "valset-sign": cmdValsetSign, "valset-submit": cmdValsetSubmit,
 	}
 	f, ok := cmds[os.Args[1]]
 	if !ok {
@@ -272,6 +276,7 @@ func cmdDevnet(args []string) error {
 	nAcc := fs.Int("accounts", 3, "number of funded user accounts")
 	chainID := fs.Uint64("chainid", 7777, "chain id")
 	period := fs.Uint64("period", 5, "block period in seconds")
+	epoch := fs.Uint64("epoch", core.DefaultEpochLength, "epoch length in blocks (validator changes apply at epoch ends)")
 	fs.Parse(args)
 	if _, err := os.Stat(filepath.Join(*out, "genesis.json")); err == nil {
 		return fmt.Errorf("%s already contains a genesis.json", *out)
@@ -286,7 +291,7 @@ func cmdDevnet(args []string) error {
 		return err
 	}
 	g := core.Genesis{
-		ChainID: *chainID, Timestamp: uint64(time.Now().Unix()), GasLimit: 30_000_000, BlockPeriod: *period,
+		ChainID: *chainID, Timestamp: uint64(time.Now().Unix()), GasLimit: 30_000_000, BlockPeriod: *period, EpochLength: *epoch,
 		MinGasPrice: (*math.HexOrDecimal256)(big.NewInt(1e9)),
 		Alloc:       map[common.Address]core.GenesisAccount{},
 	}
@@ -299,9 +304,17 @@ func cmdDevnet(args []string) error {
 		if err != nil {
 			return err
 		}
+		nk, err := pq.GenerateKey(p2p.NodeKeyAlg)
+		if err != nil {
+			return err
+		}
+		if err := p2p.SaveNodeKey(filepath.Join(*out, fmt.Sprintf("validator%d", i), "nodekey"), nk); err != nil {
+			return err
+		}
 		pub := k.Public()
-		g.Validators = append(g.Validators, core.Validator{Address: k.Address(), Alg: pub.Alg.String(), PubKey: hex.EncodeToString(pub.Bytes)})
-		fmt.Printf("validator %d: %s  (%s)\n", i, k.Address(), path)
+		g.Validators = append(g.Validators, core.Validator{Address: k.Address(), Alg: pub.Alg.String(),
+			PubKey: hex.EncodeToString(pub.Bytes), NodeID: nk.Address()})
+		fmt.Printf("validator %d: %s  node id %s  (%s)\n", i, k.Address(), nk.Address(), path)
 	}
 	fund, _ := new(big.Int).SetString("1000000000000000000000000", 10) // 1,000,000 PQC
 	for i := 0; i < *nAcc; i++ {
@@ -320,26 +333,12 @@ func cmdDevnet(args []string) error {
 	if err := os.WriteFile(filepath.Join(*out, "genesis.json"), data, 0o644); err != nil {
 		return err
 	}
-	// P2P: one node key per validator plus a shared PSK for the validator mesh.
+	// P2P: node IDs are in genesis (the trusted allowlist comes from the
+	// chain); the PSK encrypts validator links and is distributed out of band.
 	if err := writePSK(filepath.Join(*out, "psk.txt")); err != nil {
 		return err
 	}
-	var ids []string
-	for i := 0; i < *nVal; i++ {
-		nk, err := pq.GenerateKey(p2p.NodeKeyAlg)
-		if err != nil {
-			return err
-		}
-		if err := p2p.SaveNodeKey(filepath.Join(*out, fmt.Sprintf("validator%d", i), "nodekey"), nk); err != nil {
-			return err
-		}
-		ids = append(ids, nk.Address().Hex())
-		fmt.Printf("node id %d:   %s\n", i, nk.Address())
-	}
 	fmt.Printf("psk:         %s\n", filepath.Join(*out, "psk.txt"))
-	if err := os.WriteFile(filepath.Join(*out, "nodeids.txt"), []byte(strings.Join(ids, "\n")+"\n"), 0o644); err != nil {
-		return err
-	}
 	fmt.Printf("genesis:     %s\npassword:    %s\n", filepath.Join(*out, "genesis.json"), filepath.Join(*out, "password.txt"))
 	return nil
 }

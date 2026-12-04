@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/wanchain/pure-pq-chain/consensus"
 	"github.com/wanchain/pure-pq-chain/core"
 	"github.com/wanchain/pure-pq-chain/crypto/pq"
-	"github.com/wanchain/pure-pq-chain/miner"
 	"github.com/wanchain/pure-pq-chain/p2p"
 	"github.com/wanchain/pure-pq-chain/rpcapi"
 	"github.com/wanchain/pure-pq-chain/txpool"
@@ -32,6 +32,7 @@ type Node struct {
 	Chain  *core.BlockChain
 	Pool   *txpool.Pool
 	P2P    *p2p.Server
+	Engine *consensus.Engine
 	rpc    *rpc.Server
 	http   *http.Server
 	ln     net.Listener
@@ -57,10 +58,16 @@ func New(cfg Config) (*Node, error) {
 		return nil, err
 	}
 	if k := cfg.ValidatorKey; k != nil {
-		reg, ok := chain.Config().ValKeys[k.Address()]
-		if !ok || reg.Alg != k.Alg() {
+		gvs, _ := cfg.Genesis.ValidatorSet()
+		reg, ok := gvs.Get(k.Address())
+		if cur := chain.CurrentValidators(); cur != nil {
+			if r, ok2 := cur.Get(k.Address()); ok2 {
+				reg, ok = r, true
+			}
+		}
+		if !ok || reg.Alg != uint8(k.Alg()) {
 			chain.Close()
-			return nil, errors.New("validator key is not in the genesis validator set")
+			return nil, errors.New("validator key is not in the validator set")
 		}
 	}
 	n := &Node{cfg: cfg, Chain: chain, Pool: txpool.New(chain), done: make(chan struct{})}
@@ -95,7 +102,7 @@ func (n *Node) Start() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	n.cancel = cancel
 	if n.cfg.HTTPAddr != "" {
-		srv, err := rpcapi.NewServer(&rpcapi.Backend{Chain: n.Chain, Pool: n.Pool})
+		srv, err := rpcapi.NewServer(&rpcapi.Backend{Chain: n.Chain, Pool: n.Pool, Engine: engineStatus{n}})
 		if err != nil {
 			return err
 		}
@@ -116,9 +123,26 @@ func (n *Node) Start() error {
 	head := n.Chain.CurrentBlock()
 	n.cfg.Logger.Info("chain loaded", "chainId", n.Chain.Config().ChainID, "head", head.Number(), "hash", head.Hash().TerminalString())
 	if n.cfg.ValidatorKey != nil {
-		p := miner.New(n.Chain, n.Pool, n.cfg.ValidatorKey, n.cfg.Logger)
-		n.cfg.Logger.Info("block production enabled", "validator", n.cfg.ValidatorKey.Address(), "alg", n.cfg.ValidatorKey.Alg())
-		go func() { p.Run(ctx); close(n.done) }()
+		statePath := ""
+		if n.cfg.DataDir != "" {
+			statePath = n.cfg.DataDir + "/signstate.json"
+		}
+		signer, err := consensus.NewSigner(n.cfg.ValidatorKey, n.Chain.Config().ChainID, statePath)
+		if err != nil {
+			return err
+		}
+		ecfg := consensus.Config{Chain: n.Chain, Pool: n.Pool, Signer: signer, Logger: n.cfg.Logger}
+		if n.P2P != nil {
+			ecfg.Broadcast = n.P2P.BroadcastConsensus
+		}
+		n.Engine = consensus.New(ecfg)
+		if n.P2P != nil {
+			n.P2P.SetConsensus(n.Engine)
+		}
+		vs := n.Chain.CurrentValidators()
+		n.cfg.Logger.Info("BFT validator enabled", "validator", n.cfg.ValidatorKey.Address(), "alg", n.cfg.ValidatorKey.Alg(),
+			"validators", vs.Size(), "quorum", vs.Quorum())
+		go func() { n.Engine.Run(ctx); close(n.done) }()
 	} else {
 		close(n.done)
 	}
@@ -149,4 +173,14 @@ func (n *Node) Stop() {
 		n.rpc.Stop()
 	}
 	n.Chain.Close()
+}
+
+// engineStatus lets RPC see the engine, which is created after the RPC server.
+type engineStatus struct{ n *Node }
+
+func (e engineStatus) Status() consensus.Status {
+	if e.n.Engine == nil {
+		return consensus.Status{}
+	}
+	return e.n.Engine.Status()
 }

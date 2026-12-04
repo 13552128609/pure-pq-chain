@@ -28,7 +28,7 @@ func key(t *testing.T, alg pq.Alg, b byte) *pq.PrivateKey {
 
 func waitFor(t *testing.T, what string, d time.Duration, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(d)
+	deadline := time.Now().Add(d * timeScale)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
@@ -64,7 +64,7 @@ func TestNetworkSyncAndTxPropagation(t *testing.T) {
 	g := &core.Genesis{
 		ChainID: 7777, Timestamp: uint64(time.Now().Unix()) - 1, GasLimit: 30_000_000, BlockPeriod: 1,
 		MinGasPrice: (*math.HexOrDecimal256)(big.NewInt(1e9)),
-		Validators:  []core.Validator{{Address: val.Address(), Alg: pub.Alg.String(), PubKey: hex.EncodeToString(pub.Bytes)}},
+		Validators:  []core.Validator{{Address: val.Address(), Alg: pub.Alg.String(), PubKey: hex.EncodeToString(pub.Bytes), NodeID: valNode.Address()}},
 		Alloc:       map[common.Address]core.GenesisAccount{user.Address(): {Balance: (*math.HexOrDecimal256)(big.NewInt(1e18))}},
 	}
 
@@ -110,7 +110,7 @@ func TestNetworkSyncAndTxPropagation(t *testing.T) {
 	}
 
 	// Late joiner downloads the whole history.
-	time.Sleep(2 * time.Second)
+	time.Sleep(2 * time.Second * timeScale)
 	l := startNode(t, g, nil, &p2p.Config{ListenAddr: "", StaticPeers: []p2p.StaticPeer{{Addr: s.P2P.ListenAddr()}},
 		StatusPeriod: time.Second}, "late")
 	target := v.Chain.CurrentBlock().Number()

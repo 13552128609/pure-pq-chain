@@ -7,9 +7,18 @@
 - `crypto/pq/osslref`：OpenSSL ≥3.5 交叉校验（`-tags openssl`，双向互验 + 确定性签名逐字节一致）
 - `core`：PQ 交易/区块/收据、genesis、原生转账执行、Pebble 持久化、区块验证
 - `txpool`：先做廉价检查再验签、nonce 排序、按价格合并、替换需 +10%
-- `miner`：按 genesis 验证者轮流出块（M3 替换为 BFT）
 - `rpcapi`：eth_* 子集 + `pq_chainInfo` / `pq_getValidators`
 - `cmd/pqnode`、`cmd/pqwallet`
+
+## M3 已完成：BFT 共识（Tendermint 式）
+- `consensus`：Propose → Prevote → Precommit → Commit，锁定规则、超时换轮、f+1 跳轮；7 个验证者容忍 2 个故障（法定 5 票）
+- 防双签签名器：签名前比较（高度、轮次、阶段），先 fsync 落盘再放出签名（`<datadir>/signstate.json`）
+- 提交证书：区块哈希之外单独存储；只永久保留锚点（每 128 块 + epoch 末块）与最新块的证书，同步时靠 parentHash 证明中间块
+- 验证者变更：系统交易（to = `0x…fa01`），需当前集合 ≥ 2/3 的 SLH-DSA 批准签名，在 epoch 末生效；`pqwallet valset-propose / valset-sign / valset-submit`
+- P2P 可信白名单直接取自链上验证者集合的节点 ID（无需手工分发），共识消息只在验证者间传播
+- RPC：`pq_getValidators`、`pq_consensusStatus`、`pq_getCommitCert`
+
+实网（7 验证者，本机 i7-6700HQ）：5 秒一块、每块证书 85.5 KB；每个验证者约 11% 单核 CPU；停 2 个继续出块，停 3 个链停住，恢复后自动继续，无分叉。
 
 ## M2 已完成：抗量子 P2P（方案 C，零格密码）
 - `p2p`：长度前缀帧 + 两种链路

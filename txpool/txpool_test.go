@@ -42,7 +42,7 @@ func setup(t *testing.T, funded ...*pq.PrivateKey) (*core.BlockChain, *Pool, *pq
 	g := &core.Genesis{
 		ChainID: 7777, Timestamp: 1, GasLimit: 30_000_000, BlockPeriod: 1,
 		MinGasPrice: (*math.HexOrDecimal256)(gwei),
-		Validators:  []core.Validator{{Address: val.Address(), Alg: pub.Alg.String(), PubKey: hex.EncodeToString(pub.Bytes)}},
+		Validators:  []core.Validator{{Address: val.Address(), Alg: pub.Alg.String(), PubKey: hex.EncodeToString(pub.Bytes), NodeID: common.Address{0xee}}},
 		Alloc:       map[common.Address]core.GenesisAccount{},
 	}
 	for _, k := range funded {
@@ -91,11 +91,14 @@ func TestPoolOrderingAndRules(t *testing.T) {
 
 	// Mine pending, pool must drop included txs.
 	parent := bc.CurrentBlock()
-	res, err := bc.BuildBlock(parent, parent.Time()+1, p.Pending(), val)
+	res, err := bc.BuildBlock(parent.Time()+1, p.Pending(), val)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := bc.InsertBlock(res.Block); err != nil {
+	blk := res.Block
+	sig, _ := val.Sign(types.DomainVote, types.VoteSignBytes(big.NewInt(7777), types.Precommit, blk.Number(), 0, blk.Hash()))
+	cert := &types.CommitCert{Height: blk.Number(), BlockHash: blk.Hash(), Sigs: []types.CommitSig{{Index: 0, Sig: sig}}}
+	if err := bc.InsertBlock(blk, cert); err != nil {
 		t.Fatal(err)
 	}
 	p.Reset()

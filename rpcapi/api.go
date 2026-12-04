@@ -10,6 +10,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/wanchain/pure-pq-chain/consensus"
 	"github.com/wanchain/pure-pq-chain/core"
 	"github.com/wanchain/pure-pq-chain/core/types"
 	"github.com/wanchain/pure-pq-chain/txpool"
@@ -19,8 +20,9 @@ const ClientVersion = "pqchain/v0.1.0-m1"
 
 // Backend is what the API needs from the node.
 type Backend struct {
-	Chain *core.BlockChain
-	Pool  *txpool.Pool
+	Chain  *core.BlockChain
+	Pool   *txpool.Pool
+	Engine interface{ Status() consensus.Status } // nil on non-validators
 }
 
 // NewServer registers all namespaces on a fresh rpc.Server.

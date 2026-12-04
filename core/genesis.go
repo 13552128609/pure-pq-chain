@@ -23,6 +23,22 @@ type Validator struct {
 	Address common.Address `json:"address"`
 	Alg     string         `json:"alg"`
 	PubKey  string         `json:"pubKey"` // hex
+	NodeID  common.Address `json:"nodeId"` // P2P identity allowed on trusted links
+}
+
+// Record converts the JSON form into the on-chain record.
+func (v Validator) Record() (types.ValidatorRecord, error) {
+	pub, err := v.PublicKey()
+	if err != nil {
+		return types.ValidatorRecord{}, err
+	}
+	r := types.ValidatorRecord{Address: v.Address, Alg: uint8(pub.Alg), PubKey: pub.Bytes, NodeID: v.NodeID}
+	return r, r.Validate()
+}
+
+// ValidatorFromRecord is the inverse of Record.
+func ValidatorFromRecord(r types.ValidatorRecord) Validator {
+	return Validator{Address: r.Address, Alg: pq.Alg(r.Alg).String(), PubKey: hex.EncodeToString(r.PubKey), NodeID: r.NodeID}
 }
 
 // PublicKey decodes the validator key.
@@ -50,6 +66,7 @@ type Genesis struct {
 	Timestamp   uint64                            `json:"timestamp"`
 	GasLimit    uint64                            `json:"gasLimit"`
 	BlockPeriod uint64                            `json:"blockPeriod"` // seconds
+	EpochLength uint64                            `json:"epochLength"` // blocks; validator changes apply at epoch boundaries
 	MinGasPrice *math.HexOrDecimal256             `json:"minGasPrice"`
 	Validators  []Validator                       `json:"validators"`
 	Alloc       map[common.Address]GenesisAccount `json:"alloc"`
@@ -60,9 +77,41 @@ type Genesis struct {
 type Config struct {
 	ChainID     *big.Int
 	BlockPeriod uint64
+	EpochLength uint64
 	MinGasPrice *big.Int
-	Validators  []common.Address
-	ValKeys     map[common.Address]pq.PublicKey
+}
+
+// DefaultEpochLength is one day of 5-second blocks.
+const DefaultEpochLength = 17280
+
+// CertInterval: commit certificates of blocks at multiples of this height
+// (and of epoch ends, and the head) are kept; all others are pruned.
+const CertInterval = 128
+
+// EpochOf returns the epoch of block h (genesis is epoch 0, as is 1..L).
+func (c *Config) EpochOf(h uint64) uint64 {
+	if h == 0 {
+		return 0
+	}
+	return (h - 1) / c.EpochLength
+}
+
+// IsEpochEnd reports whether h is the last block of its epoch.
+func (c *Config) IsEpochEnd(h uint64) bool { return h > 0 && h%c.EpochLength == 0 }
+
+// IsAnchor reports whether the commit certificate of h is kept forever.
+func (c *Config) IsAnchor(h uint64) bool { return h%CertInterval == 0 || c.IsEpochEnd(h) }
+
+// NextAnchor returns the smallest anchor >= h.
+func (c *Config) NextAnchor(h uint64) uint64 {
+	a := (h + CertInterval - 1) / CertInterval * CertInterval
+	if e := (h + c.EpochLength - 1) / c.EpochLength * c.EpochLength; e < a {
+		a = e
+	}
+	if a < h {
+		a = h
+	}
+	return a
 }
 
 // LoadGenesis reads a genesis JSON file.
@@ -92,21 +141,23 @@ func (g *Genesis) Validate() error {
 	if len(g.Validators) == 0 {
 		return errors.New("genesis: at least one validator required")
 	}
-	seen := map[common.Address]bool{}
-	for i, v := range g.Validators {
-		pub, err := v.PublicKey()
-		if err != nil {
-			return fmt.Errorf("genesis: validator %d: %w", i, err)
-		}
-		if pub.Address() != v.Address {
-			return fmt.Errorf("genesis: validator %d address does not match public key", i)
-		}
-		if seen[v.Address] {
-			return fmt.Errorf("genesis: duplicate validator %s", v.Address)
-		}
-		seen[v.Address] = true
+	if _, err := g.ValidatorSet(); err != nil {
+		return fmt.Errorf("genesis: %w", err)
 	}
 	return nil
+}
+
+// ValidatorSet returns the epoch-0 validator set.
+func (g *Genesis) ValidatorSet() (*ValidatorSet, error) {
+	var recs []types.ValidatorRecord
+	for i, v := range g.Validators {
+		r, err := v.Record()
+		if err != nil {
+			return nil, fmt.Errorf("validator %d: %w", i, err)
+		}
+		recs = append(recs, r)
+	}
+	return NewValidatorSet(recs)
 }
 
 // Config returns the runtime chain config.
@@ -114,24 +165,16 @@ func (g *Genesis) Config() *Config {
 	c := &Config{
 		ChainID:     new(big.Int).SetUint64(g.ChainID),
 		BlockPeriod: g.BlockPeriod,
+		EpochLength: g.EpochLength,
 		MinGasPrice: new(big.Int),
-		ValKeys:     map[common.Address]pq.PublicKey{},
+	}
+	if c.EpochLength == 0 {
+		c.EpochLength = DefaultEpochLength
 	}
 	if g.MinGasPrice != nil {
 		c.MinGasPrice = (*big.Int)(g.MinGasPrice)
 	}
-	for _, v := range g.Validators {
-		pub, _ := v.PublicKey()
-		c.Validators = append(c.Validators, v.Address)
-		c.ValKeys[v.Address] = pub
-	}
 	return c
-}
-
-// ProposerFor returns the validator expected to propose block number n
-// (simple round robin; replaced by the BFT engine in M3).
-func (c *Config) ProposerFor(n uint64) common.Address {
-	return c.Validators[n%uint64(len(c.Validators))]
 }
 
 // ToBlock writes the allocations into statedb and returns the genesis block.
@@ -151,13 +194,18 @@ func (g *Genesis) ToBlock(db *state.StateDB) (*types.Block, error) {
 		return nil, err
 	}
 	extra, _ := hex.DecodeString(strings.TrimPrefix(g.ExtraData, "0x"))
+	vs, err := g.ValidatorSet()
+	if err != nil {
+		return nil, err
+	}
 	h := &types.Header{
-		Number:      0,
-		Time:        g.Timestamp,
-		StateRoot:   root,
-		ReceiptRoot: types.EmptyRoot,
-		GasLimit:    g.GasLimit,
-		Extra:       extra,
+		ValidatorsHash: vs.Hash(),
+		Number:         0,
+		Time:           g.Timestamp,
+		StateRoot:      root,
+		ReceiptRoot:    types.EmptyRoot,
+		GasLimit:       g.GasLimit,
+		Extra:          extra,
 	}
 	return types.NewBlock(h, nil), nil
 }
