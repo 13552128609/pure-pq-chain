@@ -201,7 +201,19 @@ func (e *Engine) Run(ctx context.Context) {
 func (e *Engine) handle(ev interface{}) {
 	switch ev := ev.(type) {
 	case headEvent:
-		if e.chain.CurrentBlock().Number() >= e.height {
+		if head := e.chain.CurrentBlock(); head.Number() >= e.height {
+			// The block may have been imported from the network with a
+			// certificate that lacks precommits we already hold (including
+			// our own): merge them so reward participation counts everyone.
+			if head.Number() == e.height {
+				for _, set := range e.precommits {
+					for _, v := range set.votes {
+						if v.BlockHash == head.Hash() {
+							e.chain.AddLateCommitSig(v)
+						}
+					}
+				}
+			}
 			e.enterHeight() // committed (by us or via sync)
 			return
 		}

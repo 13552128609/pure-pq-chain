@@ -61,7 +61,6 @@ func (bc *BlockChain) BuildBlock(timestamp uint64, txs []*types.Transaction, key
 		size     uint64 = 1024 // header + seal headroom
 		dropped         = map[*types.Transaction]error{}
 	)
-	size += uint64(key.Alg().SignatureSize() + key.Alg().PublicKeySize())
 	for _, tx := range txs {
 		if size+tx.Size() > MaxBlockSize {
 			break

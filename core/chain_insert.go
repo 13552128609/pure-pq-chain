@@ -188,7 +188,9 @@ func (bc *BlockChain) verifyHeader(b *types.Block, parent *types.Block, vs *Vali
 	if len(h.Extra) > 32 {
 		return errors.New("extra data too long")
 	}
-	if b.Size() > MaxBlockSize {
+	// The limit covers what is stored (header + transactions); the seal and
+	// the parent certificate a proposal carries are transport-only.
+	if b.Stripped().Size() > MaxBlockSize {
 		return errors.New("block too large")
 	}
 	if types.DeriveRoot(b.Transactions()) != h.TxRoot {
