@@ -1,0 +1,16 @@
+import { loadPQ, PQKey, verify, decodeTransaction, ALG_128F, ALG_128S } from "../index.js";
+await loadPQ();
+let t = Date.now();
+const k = PQKey.fromSeed("0x" + "07".repeat(32), ALG_128F);
+console.log("keyFromSeed 128f", k.address, Date.now() - t, "ms");
+t = Date.now();
+const s = PQKey.generate(ALG_128S);
+console.log("generate 128s", Date.now() - t, "ms");
+t = Date.now();
+const tx = s.signTransaction({ chainId: 7777, nonce: 0, gasPrice: "1000000000", gas: 24000, to: "0x00000000000000000000000000000000000000bb", value: "1000" });
+console.log("sign tx 128s", Date.now() - t, "ms, size", tx.size);
+const d = decodeTransaction(tx.raw);
+console.log("decoded from", d.from === s.address, "valid", d.validSignature);
+const sig = k.signForContract("0x" + "11".repeat(32));
+console.log("verify", verify(ALG_128F, k.publicKey, "PQCHAIN/EVM/v1", "0x" + "11".repeat(32), sig));
+process.exit(0);

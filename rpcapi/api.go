@@ -191,6 +191,10 @@ func (api *EthAPI) Call(args CallArgs, n *rpc.BlockNumber) (hexutil.Bytes, error
 
 func (api *EthAPI) EstimateGas(args CallArgs, n *rpc.BlockNumber) (hexutil.Uint64, error) {
 	g, err := api.b.Chain.EstimateGas(args.msg())
+	var re *core.RevertError
+	if errors.As(err, &re) {
+		return 0, &revertError{msg: re.Error(), data: hexutil.Encode(re.Data)}
+	}
 	return hexutil.Uint64(g), err
 }
 

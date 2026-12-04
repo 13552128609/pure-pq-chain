@@ -58,16 +58,15 @@ func New(cfg Config) (*Node, error) {
 		return nil, err
 	}
 	if k := cfg.ValidatorKey; k != nil {
-		gvs, _ := cfg.Genesis.ValidatorSet()
-		reg, ok := gvs.Get(k.Address())
-		if cur := chain.CurrentValidators(); cur != nil {
-			if r, ok2 := cur.Get(k.Address()); ok2 {
-				reg, ok = r, true
-			}
-		}
-		if !ok || reg.Alg != uint8(k.Alg()) {
+		// A validator added by an on-chain change is not in the set of the
+		// local head until the node has synced past that epoch; the engine
+		// signs only at heights where the key is a member, so just warn.
+		if cur := chain.CurrentValidators(); cur == nil || !cur.Contains(k.Address()) {
+			cfg.Logger.Warn("validator key is not in the current validator set yet; will participate once synced to an epoch that includes it",
+				"validator", k.Address(), "head", chain.CurrentBlock().Number())
+		} else if r, _ := cur.Get(k.Address()); r.Alg != uint8(k.Alg()) {
 			chain.Close()
-			return nil, errors.New("validator key is not in the validator set")
+			return nil, errors.New("validator key algorithm does not match the registered key")
 		}
 	}
 	n := &Node{cfg: cfg, Chain: chain, Pool: txpool.New(chain), done: make(chan struct{})}

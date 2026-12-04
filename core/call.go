@@ -96,7 +96,7 @@ func (bc *BlockChain) EstimateGas(msg CallMsg) (uint64, error) {
 	}
 	if res.Err != nil {
 		if errors.Is(res.Err, vm.ErrExecutionReverted) {
-			return 0, fmt.Errorf("execution reverted: %s", revertReason(res.Return))
+			return 0, &RevertError{Reason: revertReason(res.Return), Data: res.Return}
 		}
 		return 0, res.Err
 	}
@@ -116,6 +116,15 @@ func (bc *BlockChain) EstimateGas(msg CallMsg) (uint64, error) {
 	}
 	return hi, nil
 }
+
+// RevertError reports an EVM revert with its raw revert data, so RPC can
+// return it the way Ethereum clients (ethers, viem) expect (code 3 + data).
+type RevertError struct {
+	Reason string
+	Data   []byte
+}
+
+func (e *RevertError) Error() string { return "execution reverted: " + e.Reason }
 
 func revertReason(data []byte) string {
 	if reason, err := abiUnpackRevert(data); err == nil {

@@ -1,0 +1,11 @@
+{
+  "name": "pqchain-sdk",
+  "version": "0.1.0",
+  "description": "PQ-Chain JS SDK: SLH-DSA (FIPS 205) keys, keystores and transaction signing via WebAssembly, plus an ethers v6 signer",
+  "type": "module",
+  "main": "index.js",
+  "files": ["index.js", "pqchain.wasm", "wasm_exec.js", "index.d.ts"],
+  "scripts": { "test": "node test/sdk.test.js" },
+  "dependencies": { "ethers": "6.17.0" },
+  "license": "MIT"
+}
