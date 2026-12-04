@@ -22,11 +22,8 @@ run "$W" transfer --rpc $R --key "$(ls "$D"/keystore/UTC*)" --password-file "$D/
   --to 0x00000000000000000000000000000000000000cc --value 3.5 --wait
 expect_eq "recipient balance" "$($W balance --rpc $R 0x00000000000000000000000000000000000000cc | cut -d' ' -f1)" "3.5"
 
-step "resource usage (CPU% of one core, RSS MB) per validator"
-sleep 10
-for i in 0 1 2 3 4 5 6; do
-  say "v$i: $(ps -o pcpu=,rss= -p "$(pid_of v$i)" | awk '{printf "%s%% CPU, %d MB", $1, $2/1024}')"
-done
+step "steady-state resource usage per validator (20 s window after start-up)"
+cpu_window 20 v0 v1 v2 v3 v4 v5 v6
 say "load average: $(cut -d' ' -f1-3 /proc/loadavg)"
 
 progress() { local a b; a=$(head_of $R); sleep "$1"; b=$(head_of $R); echo $((b-a)); }

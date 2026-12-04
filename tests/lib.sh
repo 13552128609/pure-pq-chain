@@ -115,3 +115,15 @@ start_rpc_node() {
   node_start "$2" --datadir "$1/$2" --genesis "$1/genesis.json" --peers "$5" \
     --p2p "127.0.0.1:$3" --http "127.0.0.1:$4"
 }
+
+# cpu_window SECONDS NAME... : steady-state CPU% of one core per node over a fixed window
+# (ps %CPU is a lifetime average and is inflated by start-up work such as keystore decryption)
+cpu_window() {
+  local secs=$1; shift; local n t0 t1 hz; hz=$(getconf CLK_TCK); declare -A a
+  for n in "$@"; do a[$n]=$(awk '{print $14+$15}' "/proc/${PIDS[$n]}/stat"); done
+  sleep "$secs"
+  for n in "$@"; do
+    t1=$(awk '{print $14+$15}' "/proc/${PIDS[$n]}/stat")
+    say "$n: $(awk -v d=$((t1-a[$n])) -v hz="$hz" -v s="$secs" 'BEGIN{printf "%.1f", d/hz/s*100}')% of one core over ${secs}s, $(ps -o rss= -p "${PIDS[$n]}" | awk '{printf "%d MB", $1/1024}')"
+  done
+}

@@ -17,7 +17,8 @@ set -e
 expect_eq "pqbench exit status" "$rc" 0
 tps=$(grep -o 'sustained throughput: [0-9.]*' "$LOG" | awk '{print int($3)}')
 expect_ge "sustained TPS (integer part)" "${tps:-0}" 1
-say "validator CPU after the load: $(for i in 0 1 2 3 4 5 6; do ps -o pcpu= -p "$(pid_of v$i)" | xargs; done | paste -sd' ')"
+step "validator CPU right after the load (10 s window)"
+cpu_window 10 v0 v1 v2 v3 v4 v5 v6
 h=$(( $(head_of $R) - 1 ))
 for i in 1 2 3 4 5 6; do
   expect_eq "validator $i agrees on block $h" "$(hash_at "http://127.0.0.1:$((HTTPBASE+i))" "$h")" "$(hash_at $R "$h")"

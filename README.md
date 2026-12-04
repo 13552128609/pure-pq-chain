@@ -10,6 +10,22 @@
 - `rpcapi`：eth_* 子集 + `pq_chainInfo` / `pq_getValidators`
 - `cmd/pqnode`、`cmd/pqwallet`
 
+## M5 已完成：JS SDK、压测、测试套件
+- `cmd/pqwasm` → `sdk/js/pqchain.wasm`：把节点自己的 SLH-DSA、keystore、交易编码代码编译成 WebAssembly，JS 与链共用同一份实现
+- `sdk/js`（`pqchain-sdk`）：`PQKey`（生成 / 种子 / keystore / 签名）与 `PQWallet`（ethers v6 Signer，可直接用于 `ethers.Contract` / `ContractFactory`）
+- `cmd/pqbench`：吞吐压测（预签名后一次性提交，统计每块交易数与 TPS）
+- `tests/`：01–09 可重复测试脚本、方法与步骤说明、`evidence/` 下保存每次完整运行的原始输出
+
+```js
+import { ethers } from "ethers";
+import { loadPQ, PQWallet } from "pqchain-sdk";
+await loadPQ();
+const provider = new ethers.JsonRpcProvider("http://127.0.0.1:8545");
+const wallet = await PQWallet.fromKeystore(keystoreJson, password, provider);
+const token = new ethers.Contract(tokenAddr, erc20Abi, wallet);
+await (await token.transfer(to, ethers.parseEther("1"))).wait();
+```
+
 ## M4 已完成：EVM、Solidity、ERC-20
 - 交易执行改为 go-ethereum 的状态转换（Cancun 规则），每笔交易额外收 3000 gas 的 SLH-DSA 验签附加费；无 base fee，手续费全部归提议者；EVM 回滚的交易照常上链（status 0）并扣 gas
 - 预编译：**移除 ecrecover（0x01）**，调用它返回 `address(0)`；新增 **SLH-DSA 验签预编译 `0x…0901`**（输入 `alg ‖ 32 字节消息 ‖ 公钥 ‖ 签名`，域 `PQCHAIN/EVM/v1`；128s 40k gas、128f 100k gas）

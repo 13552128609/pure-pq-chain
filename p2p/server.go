@@ -212,6 +212,17 @@ func (s *Server) dialLoop(sp StaticPeer) {
 	defer s.wg.Done()
 	backoff := time.Second
 	for s.ctx.Err() == nil {
+		// Already linked to this trusted node (e.g. it dialed us): do not open
+		// a second connection - every handshake costs both sides an SLH-DSA
+		// signature, and redialing a deduplicated link caused a handshake storm.
+		if sp.Trusted && s.hasTrusted(sp.ID) {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-time.After(2 * time.Second):
+			}
+			continue
+		}
 		d := net.Dialer{Timeout: 5 * time.Second}
 		fd, err := d.DialContext(s.ctx, "tcp", sp.Addr)
 		if err == nil {
@@ -220,9 +231,8 @@ func (s *Server) dialLoop(sp StaticPeer) {
 			res, err = s.hs.initiate(c, sp.Trusted, sp.ID)
 			if err != nil {
 				c.Close()
-			} else {
+			} else if s.runPeer(newPeer(c, res, false)) { // blocks until disconnect
 				backoff = time.Second
-				s.runPeer(newPeer(c, res, false)) // blocks until disconnect
 			}
 		}
 		if err != nil {
@@ -245,15 +255,43 @@ func (s *Server) peerCount() int {
 	return len(s.peers)
 }
 
-// runPeer registers p and serves it until it disconnects.
-func (s *Server) runPeer(p *Peer) {
+func (s *Server) hasTrusted(id NodeID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for q := range s.peers {
+		if q.trusted && q.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+// preferred reports whether p is the link both ends keep when two trusted
+// nodes dial each other simultaneously: the one initiated by the lower ID.
+func (s *Server) preferred(p *Peer) bool {
+	self := s.cfg.NodeKey.Address()
+	initiator, responder := self, p.id
+	if p.inbound {
+		initiator, responder = p.id, self
+	}
+	return initiator.Cmp(responder) < 0
+}
+
+// runPeer registers p and serves it until it disconnects. It returns false
+// if p was dropped as a duplicate trusted link.
+func (s *Server) runPeer(p *Peer) bool {
 	s.mu.Lock()
 	if p.trusted {
 		for q := range s.peers {
 			if q.trusted && q.id == p.id { // keep a single link per trusted node
+				if s.preferred(p) && !s.preferred(q) {
+					delete(s.peers, q)
+					q.close()
+					break
+				}
 				s.mu.Unlock()
 				p.close()
-				return
+				return false
 			}
 		}
 	}
@@ -274,6 +312,7 @@ func (s *Server) runPeer(p *Peer) {
 	delete(s.peers, p)
 	s.mu.Unlock()
 	s.log.Info("peer disconnected", "peer", p.String(), "err", err)
+	return true
 }
 
 var errProtocol = errors.New("p2p: protocol violation")
