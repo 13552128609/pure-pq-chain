@@ -27,6 +27,11 @@ type Config struct {
 	TimeoutVote    time.Duration // base wait after seeing 2/3 of any votes (default 1s)
 	TimeoutDelta   time.Duration // added per round (default 1s)
 	Rebroadcast    time.Duration // re-send own messages of the current height (default 2s)
+	// CommitGrace is the minimum wait between committing a block and starting
+	// the next height (like Tendermint's timeout_commit), so precommits that
+	// arrive just after the commit still reach the head certificate and the
+	// next proposer's ParentSigners bitmap (reward participation). Default 500ms.
+	CommitGrace time.Duration
 }
 
 // Engine runs Tendermint consensus for one validator.
@@ -94,6 +99,9 @@ func New(cfg Config) *Engine {
 	}
 	if cfg.Rebroadcast == 0 {
 		cfg.Rebroadcast = 2 * time.Second
+	}
+	if cfg.CommitGrace == 0 {
+		cfg.CommitGrace = 500 * time.Millisecond
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -284,12 +292,16 @@ func (e *Engine) enterHeight() {
 	for _, ev := range future {
 		e.handle(ev)
 	}
+	// Start the next height at the block slot, but never sooner than
+	// CommitGrace after the commit: block times are whole seconds, so a block
+	// committed late in a second would otherwise be followed by a proposal
+	// built before the other validators' precommits arrive.
 	slot := time.Unix(int64(parent.Time()+e.chain.Config().BlockPeriod), 0)
-	if d := time.Until(slot); d > 0 {
-		e.after(d, startEvent{e.height})
-	} else {
-		e.after(0, startEvent{e.height})
+	d := time.Until(slot)
+	if d < e.cfg.CommitGrace {
+		d = e.cfg.CommitGrace
 	}
+	e.after(d, startEvent{e.height})
 }
 
 func (e *Engine) isValidator() bool {
