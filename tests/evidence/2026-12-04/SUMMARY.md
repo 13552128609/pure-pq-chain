@@ -15,6 +15,8 @@
 | 07_m4_contracts | PASS | 38s | 11 / 11 | [07_m4_contracts.log](07_m4_contracts.log) |
 | 08_m5_js_sdk | PASS | 36s | 4 / 4 | [08_m5_js_sdk.log](08_m5_js_sdk.log) |
 | 09_bench_tps | PASS | 466s | 10 / 10 | [09_bench_tps.log](09_bench_tps.log) |
+| 10_storage | PASS | (separate run on 19944d9) | 7 / 7 | [10_storage.log](10_storage.log) |
 
 - finished: 2026-12-04 21:51:00 +0800
 - overall: **ALL PASSED** (9 tests)
+- note: 10_storage was added after the full run and executed separately on commit 19944d9 (storage optimisation).

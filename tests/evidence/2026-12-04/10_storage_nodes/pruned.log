@@ -1,0 +1,4 @@
+time=2026-12-04T22:18:57.018+08:00 level=INFO msg="P2P listening" addr=127.0.0.1:31710 nodeID=0x0a8f068bdf4e55621e0854131598e4c4ac4ecc0c trustedLinks=false
+time=2026-12-04T22:18:57.019+08:00 level=INFO msg="chain loaded" chainId=7777 head=0 hash=8fbfa7..76450e mode="pruned (keeps newest 3888000 blocks)" oldestBlockStored=0
+time=2026-12-04T22:18:57.019+08:00 level=INFO msg="peer connected" peer=127.0.0.1:31700/public/out
+time=2026-12-04T22:20:16.731+08:00 level=INFO msg="peer disconnected" peer=127.0.0.1:31700/public/out err=EOF
