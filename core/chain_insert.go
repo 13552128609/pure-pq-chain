@@ -126,7 +126,12 @@ func (bc *BlockChain) GetCommitCert(n uint64) *types.CommitCert {
 // ---------------------------------------------------------------- validation
 
 // VerifyHeader checks b against its parent and the epoch's validator set.
-func (bc *BlockChain) verifyHeader(b *types.Block, parent *types.Block, vs *ValidatorSet) error {
+// verifyHeader checks b against its parent and the epoch's validator set.
+// requireSeal is true for proposals (before any vote). Committed blocks are
+// authenticated by a commit certificate (directly or through the parent-hash
+// chain to one), and are stored without the 17 KB proposer seal, so their
+// seal is checked only when present.
+func (bc *BlockChain) verifyHeader(b *types.Block, parent *types.Block, vs *ValidatorSet, requireSeal bool) error {
 	h := b.Header()
 	if h.ParentHash != parent.Hash() || h.Number != parent.Number()+1 {
 		return fmt.Errorf("block %d does not extend head %d", h.Number, parent.Number())
@@ -158,6 +163,9 @@ func (bc *BlockChain) verifyHeader(b *types.Block, parent *types.Block, vs *Vali
 		return fmt.Errorf("block builder %s is not a validator", h.Proposer)
 	}
 	s := b.Seal()
+	if !requireSeal && len(s.Sig) == 0 {
+		return nil // seal pruned after commit; the certificate vouches for the block
+	}
 	if rec.Alg != s.Alg || string(rec.PubKey) != string(s.PubKey) {
 		return errors.New("seal key is not the registered validator key")
 	}
@@ -198,7 +206,7 @@ func (bc *BlockChain) ValidateProposal(b *types.Block) error {
 	if err != nil {
 		return err
 	}
-	if err := bc.verifyHeader(b, parent, ctx.Valset); err != nil {
+	if err := bc.verifyHeader(b, parent, ctx.Valset, true); err != nil {
 		return err
 	}
 	if b.Time() > uint64(time.Now().Unix())+MaxFutureDrift {
@@ -299,7 +307,7 @@ func (bc *BlockChain) insertLocked(b *types.Block, cert *types.CommitCert) error
 	if err != nil {
 		return err
 	}
-	if err := bc.verifyHeader(b, parent, ctx.Valset); err != nil {
+	if err := bc.verifyHeader(b, parent, ctx.Valset, false); err != nil {
 		return err
 	}
 	sdb, receipts, err := bc.execute(b, parent, ctx)
@@ -340,6 +348,10 @@ func (bc *BlockChain) insertLocked(b *types.Block, cert *types.CommitCert) error
 	if err := bc.writeBlock(batch, b, receipts, nil); err != nil {
 		return err
 	}
+	bc.expireHistory(batch, n)
+	if err := batch.Write(); err != nil {
+		return err
+	}
 	bc.head = b
 	if bc.cfg.IsEpochEnd(n) {
 		bc.pending = nil
@@ -351,7 +363,9 @@ func (bc *BlockChain) insertLocked(b *types.Block, cert *types.CommitCert) error
 }
 
 func (bc *BlockChain) writeBlock(batch ethdb.Batch, b *types.Block, receipts types.Receipts, _ *types.CommitCert) error {
-	enc, err := rlp.EncodeToBytes(b)
+	// Store without the proposer seal: ~17 KB per block (128f) that the commit
+	// certificate makes redundant once the block is committed.
+	enc, err := rlp.EncodeToBytes(b.WithSeal(types.Seal{}))
 	if err != nil {
 		return err
 	}
@@ -372,7 +386,10 @@ func (bc *BlockChain) writeBlock(batch ethdb.Batch, b *types.Block, receipts typ
 		batch.Put(hashKey(prefTxLoc, tx.Hash()), loc)
 	}
 	batch.Put(keyHead, h[:])
-	return batch.Write()
+	if bc.head == nil { // genesis: no later write in this call
+		return batch.Write()
+	}
+	return nil
 }
 
 // SyncRange returns committed blocks starting at from, up to the next anchor
@@ -408,4 +425,55 @@ func (bc *BlockChain) SyncRange(from uint64, maxBytes uint64) []types.BlockAndCe
 		out = append(out, types.BlockAndCert{Block: b, Cert: c})
 	}
 	return out
+}
+
+// MinHistoryRetention is the smallest allowed --history-retention: BLOCKHASH
+// needs the 256 latest ancestors, plus headroom for peers syncing near the head.
+var MinHistoryRetention uint64 = 1024
+
+// SetHistoryRetention makes the node keep only the newest n block bodies,
+// receipts, tx lookups and certificates (0 = archive node, keep everything).
+// The number->hash index, validator sets and genesis are always kept.
+func (bc *BlockChain) SetHistoryRetention(n uint64) error {
+	if n != 0 && n < MinHistoryRetention {
+		return fmt.Errorf("history retention must be 0 (archive) or >= %d blocks", MinHistoryRetention)
+	}
+	bc.mu.Lock()
+	bc.retention = n
+	bc.mu.Unlock()
+	return nil
+}
+
+// HistoryRetention returns the configured retention (0 = archive).
+func (bc *BlockChain) HistoryRetention() uint64 { return bc.retention }
+
+// expireHistory deletes the data of block head-retention (one per insert).
+func (bc *BlockChain) expireHistory(batch ethdb.Batch, head uint64) {
+	if bc.retention == 0 || head <= bc.retention {
+		return
+	}
+	old := head - bc.retention
+	if old == 0 {
+		return // keep genesis
+	}
+	b := bc.GetBlockByNumber(old)
+	if b == nil {
+		return
+	}
+	h := b.Hash()
+	for _, tx := range b.Transactions() {
+		batch.Delete(hashKey(prefTxLoc, tx.Hash()))
+	}
+	batch.Delete(hashKey(prefBlock, h))
+	batch.Delete(hashKey(prefReceipt, h))
+	batch.Delete(u64Key(prefCert, old))
+}
+
+// OldestAvailable returns the lowest block number whose body is still stored.
+func (bc *BlockChain) OldestAvailable() uint64 {
+	head := bc.CurrentBlock().Number()
+	if bc.retention == 0 || head <= bc.retention {
+		return 0
+	}
+	return head - bc.retention + 1
 }

@@ -130,3 +130,44 @@ func TestNetworkSyncAndTxPropagation(t *testing.T) {
 		}
 	}
 }
+
+// A node that syncs from scratch through a pruned peer must fall back to an
+// archive peer for the history the pruned peer has expired.
+func TestSyncFallsBackToArchivePeer(t *testing.T) {
+	old := core.MinHistoryRetention
+	core.MinHistoryRetention = 3
+	defer func() { core.MinHistoryRetention = old }()
+
+	val := key(t, pq.AlgSLHDSASHAKE128f, 1)
+	pub := val.Public()
+	valNode := key(t, p2p.NodeKeyAlg, 10)
+	g := &core.Genesis{
+		ChainID: 7777, Timestamp: uint64(time.Now().Unix()) - 1, GasLimit: 30_000_000, BlockPeriod: 1,
+		MinGasPrice: (*math.HexOrDecimal256)(big.NewInt(1e9)),
+		Validators:  []core.Validator{{Address: val.Address(), Alg: pub.Alg.String(), PubKey: hex.EncodeToString(pub.Bytes), NodeID: valNode.Address()}},
+	}
+	archive := startNode(t, g, val, &p2p.Config{ListenAddr: "127.0.0.1:0", NodeKey: valNode, StatusPeriod: time.Second}, "archive")
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	pn, err := node.New(node.Config{Genesis: g, Logger: log.With("node", "pruned"), HistoryRetention: 3,
+		P2P: &p2p.Config{ListenAddr: "127.0.0.1:0", StaticPeers: []p2p.StaticPeer{{Addr: archive.P2P.ListenAddr()}}, StatusPeriod: time.Second}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pn.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pn.Stop)
+	waitFor(t, "pruned node to expire history", 30*time.Second*timeScale, func() bool { return pn.Chain.OldestAvailable() > 2 })
+
+	// The fresh node connects to the pruned node first, and to the archive node.
+	fresh := startNode(t, g, nil, &p2p.Config{StatusPeriod: time.Second,
+		StaticPeers: []p2p.StaticPeer{{Addr: pn.P2P.ListenAddr()}, {Addr: archive.P2P.ListenAddr()}}}, "fresh")
+	target := archive.Chain.CurrentBlock().Number()
+	waitFor(t, "fresh node to sync full history", 30*time.Second*timeScale, func() bool { return fresh.Chain.CurrentBlock().Number() >= target })
+	if fresh.Chain.GetBlockByNumber(1) == nil || fresh.Chain.GetBlockByNumber(1).Hash() != archive.Chain.GetBlockByNumber(1).Hash() {
+		t.Fatal("fresh node did not get block 1 from the archive node")
+	}
+	if pn.Chain.GetBlockByNumber(1) != nil {
+		t.Fatal("pruned node still has block 1")
+	}
+}

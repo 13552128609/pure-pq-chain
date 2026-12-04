@@ -29,6 +29,9 @@ func main() {
 		pskFile  = flag.String("psk-file", "", "pre-shared key file (32 bytes hex) enabling trusted links")
 		trusted  = flag.String("trusted-ids", "", "extra node IDs allowed to connect over trusted links (comma separated)")
 		nodeKey  = flag.String("nodekey", "", "node identity key file (default <datadir>/nodekey, created if missing)")
+		mode     = flag.String("mode", "archive", "storage mode: \"archive\" keeps every block; \"pruned\" keeps only recent history (for validators)")
+		histDays = flag.Float64("history-days", 90, "pruned mode: days of block history to keep (converted with the genesis block period)")
+		histBlks = flag.Uint64("history-blocks", 0, "pruned mode: number of recent blocks to keep (overrides --history-days)")
 		verbose  = flag.Bool("v", false, "debug logging")
 	)
 	flag.Parse()
@@ -47,7 +50,8 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	if err := run(log, *datadir, *genesis, *keyFile, *pwFile, *httpAddr, pc); err != nil {
+	hist := histOpts{mode: *mode, days: *histDays, blocks: *histBlks}
+	if err := run(log, *datadir, *genesis, *keyFile, *pwFile, *httpAddr, pc, hist); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
@@ -93,8 +97,40 @@ func p2pConfig(listen, peers, pskFile, trusted, nodeKey string) (*p2p.Config, er
 	return pc, nil
 }
 
-func run(log *slog.Logger, datadir, genesisPath, keyFile, pwFile, httpAddr string, pc *p2p.Config) error {
+type histOpts struct {
+	mode   string
+	days   float64
+	blocks uint64
+}
+
+// retention converts the storage-mode flags into a block count (0 = archive).
+func (h histOpts) retention(blockPeriod uint64) (uint64, error) {
+	switch h.mode {
+	case "archive":
+		return 0, nil
+	case "pruned":
+		n := h.blocks
+		if n == 0 {
+			if h.days <= 0 {
+				return 0, fmt.Errorf("--history-days must be > 0")
+			}
+			n = uint64(h.days * 86400 / float64(blockPeriod))
+		}
+		if n < core.MinHistoryRetention {
+			return 0, fmt.Errorf("pruned mode must keep at least %d blocks (%.1f hours at %d s/block)",
+				core.MinHistoryRetention, float64(core.MinHistoryRetention*blockPeriod)/3600, blockPeriod)
+		}
+		return n, nil
+	}
+	return 0, fmt.Errorf("--mode must be archive or pruned")
+}
+
+func run(log *slog.Logger, datadir, genesisPath, keyFile, pwFile, httpAddr string, pc *p2p.Config, hist histOpts) error {
 	g, err := core.LoadGenesis(genesisPath)
+	if err != nil {
+		return err
+	}
+	retention, err := hist.retention(g.Config().BlockPeriod)
 	if err != nil {
 		return err
 	}
@@ -111,7 +147,8 @@ func run(log *slog.Logger, datadir, genesisPath, keyFile, pwFile, httpAddr strin
 			return fmt.Errorf("load validator key: %w", err)
 		}
 	}
-	n, err := node.New(node.Config{DataDir: datadir, Genesis: g, ValidatorKey: key, HTTPAddr: httpAddr, Logger: log, P2P: pc})
+	n, err := node.New(node.Config{DataDir: datadir, Genesis: g, ValidatorKey: key, HTTPAddr: httpAddr, Logger: log, P2P: pc,
+		HistoryRetention: retention})
 	if err != nil {
 		return err
 	}

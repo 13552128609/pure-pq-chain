@@ -67,6 +67,7 @@ type BlockChain struct {
 	mu        sync.RWMutex
 	head      *types.Block
 	evmConfig *params.ChainConfig
+	retention uint64 // 0 = archive; otherwise keep bodies of the newest N blocks
 	vsMu      sync.Mutex
 	valsets   map[uint64]*ValidatorSet // epoch -> set (cache of prefValset), guarded by vsMu
 	pending   []types.ValidatorChange  // accepted changes in the head's epoch

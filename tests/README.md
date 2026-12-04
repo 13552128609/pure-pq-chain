@@ -70,5 +70,8 @@ ONLY=05 ./tests/run_all.sh                            # 只跑名字包含 05 �
 ### 08 M5：JS SDK（`08_m5_js_sdk.sh`）
 **步骤**：把节点的 Go 签名代码编译成 `pqchain.wasm` → 用 ethers v6 + `PQWallet`：原生转账、ContractFactory 部署 ERC-20、合约调用、ethers 解码事件、回滚原因、JS 里做的 SLH-DSA 签名在链上（预编译）验证通过且篡改被拒、`signMessage` 明确拒绝、`signTransaction` 产物可解码且签名有效。
 
+### 10 存储与归档 / 裁剪模式（`10_storage.sh`）
+**步骤**：检查 `--mode pruned` 低于最小保留量（1024 块）、未知模式均被拒绝 → 4 个验证者（归档）+ 1 个裁剪节点（`--mode pruned --history-days 90`）运行约 40 块并发 10 笔转账 → RPC 中已提交区块的 seal 为 null → 停掉验证者 0，用 `tests/tools/dbstat` 按类别统计数据库字节数，算出每个空块的落盘大小（≤ 400 字节为通过）。
+
 ### 09 吞吐压测（`09_bench_tps.sh`）
 **方法**：7 个验证者、5 秒出块。`cmd/pqbench` 生成 16 个发送账户并注资，**并行预签** 16 × 60 = 960 笔 128s 转账（签名耗时不计入），一次性提交，统计每块交易数、区块大小和持续 TPS；最后检查 7 个节点哈希一致、无双签。可用 `SENDERS` / `TXS` 调整规模（每账户最多 64 笔，受交易池限制）。

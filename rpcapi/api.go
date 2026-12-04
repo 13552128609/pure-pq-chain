@@ -366,11 +366,7 @@ func marshalBlock(b *types.Block, full bool) map[string]interface{} {
 		"extraData":        hexutil.Bytes(h.Extra),
 		"size":             hexutil.Uint64(b.Size()),
 		"transactions":     txs,
-		"seal": map[string]interface{}{
-			"alg":       pqAlgName(s.Alg),
-			"publicKey": hexutil.Bytes(s.PubKey),
-			"sigSize":   hexutil.Uint64(len(s.Sig)),
-		},
+		"seal":             sealJSON(s),
 	}
 }
 
@@ -396,4 +392,12 @@ func logsOrEmpty(l []*gethtypes.Log) []*gethtypes.Log {
 		return []*gethtypes.Log{}
 	}
 	return l
+}
+
+// sealJSON is null for committed blocks, whose seal is pruned after commit.
+func sealJSON(s types.Seal) interface{} {
+	if len(s.Sig) == 0 {
+		return nil
+	}
+	return map[string]interface{}{"alg": pqAlgName(s.Alg), "publicKey": hexutil.Bytes(s.PubKey), "sigSize": hexutil.Uint64(len(s.Sig))}
 }

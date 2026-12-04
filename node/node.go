@@ -4,6 +4,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -25,6 +26,10 @@ type Config struct {
 	HTTPAddr     string         // "" = no RPC
 	Logger       *slog.Logger
 	P2P          *p2p.Config // nil = no networking (NodeKey/Logger filled in if empty)
+
+	// HistoryRetention: 0 = archive node (keep every block); otherwise keep
+	// only the newest N blocks' bodies, receipts, tx lookups and certificates.
+	HistoryRetention uint64
 }
 
 type Node struct {
@@ -68,6 +73,10 @@ func New(cfg Config) (*Node, error) {
 			chain.Close()
 			return nil, errors.New("validator key algorithm does not match the registered key")
 		}
+	}
+	if err := chain.SetHistoryRetention(cfg.HistoryRetention); err != nil {
+		chain.Close()
+		return nil, err
 	}
 	n := &Node{cfg: cfg, Chain: chain, Pool: txpool.New(chain), done: make(chan struct{})}
 	if cfg.P2P != nil {
@@ -120,7 +129,12 @@ func (n *Node) Start() error {
 		}
 	}
 	head := n.Chain.CurrentBlock()
-	n.cfg.Logger.Info("chain loaded", "chainId", n.Chain.Config().ChainID, "head", head.Number(), "hash", head.Hash().TerminalString())
+	mode := "archive"
+	if r := n.Chain.HistoryRetention(); r > 0 {
+		mode = fmt.Sprintf("pruned (keeps newest %d blocks)", r)
+	}
+	n.cfg.Logger.Info("chain loaded", "chainId", n.Chain.Config().ChainID, "head", head.Number(), "hash", head.Hash().TerminalString(),
+		"mode", mode, "oldestBlockStored", n.Chain.OldestAvailable())
 	if n.cfg.ValidatorKey != nil {
 		statePath := ""
 		if n.cfg.DataDir != "" {

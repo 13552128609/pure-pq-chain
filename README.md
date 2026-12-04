@@ -10,6 +10,16 @@
 - `rpcapi`：eth_* 子集 + `pq_chainInfo` / `pq_getValidators`
 - `cmd/pqnode`、`cmd/pqwallet`
 
+## 存储模式：归档节点与裁剪节点
+```bash
+pqnode --mode archive ...                          # 默认：保留全部区块（归档节点、区块浏览器、RPC 服务）
+pqnode --mode pruned --history-days 90 ...         # 裁剪节点：只保留最近 90 天（按 genesis 出块间隔换算）
+pqnode --mode pruned --history-blocks 200000 ...   # 或直接指定保留的区块数（覆盖 --history-days，最少 1024）
+```
+- 已提交区块不再存储提议者的 17 KB seal 签名（提交证书已证明其合法），空块落盘约 250 字节
+- 裁剪节点删除过期区块的区块体、收据、交易索引和证书；状态、验证者集合、区块号→哈希索引和 genesis 保留
+- 从头同步的节点会通过 Status 消息得知每个对等节点最早保存的块，自动向仍有该历史的节点（归档节点）请求
+
 ## M5 已完成：JS SDK、压测、测试套件
 - `cmd/pqwasm` → `sdk/js/pqchain.wasm`：把节点自己的 SLH-DSA、keystore、交易编码代码编译成 WebAssembly，JS 与链共用同一份实现
 - `sdk/js`（`pqchain-sdk`）：`PQKey`（生成 / 种子 / keystore / 签名）与 `PQWallet`（ethers v6 Signer，可直接用于 `ethers.Contract` / `ContractFactory`）

@@ -34,6 +34,7 @@ const (
 type statusMsg struct {
 	Head     uint64
 	HeadHash common.Hash
+	Oldest   uint64 // lowest block whose body this node still serves (0 = archive)
 }
 
 type getBlocksMsg struct {
@@ -86,6 +87,7 @@ type Peer struct {
 	addr     net.Addr
 	inbound  bool
 	head     atomic.Uint64
+	oldest   atomic.Uint64 // lowest block the peer can serve
 	knownTx  *knownSet
 	knownBlk *knownSet
 	knownCon *knownSet

@@ -300,8 +300,7 @@ func (s *Server) runPeer(p *Peer) bool {
 	s.log.Info("peer connected", "peer", p.String())
 
 	go p.writeLoop()
-	head := s.chain.CurrentBlock()
-	p.send(msgStatus, &statusMsg{Head: head.Number(), HeadHash: head.Hash()})
+	p.send(msgStatus, s.status())
 	if pending := s.pool.Pending(); len(pending) > 0 {
 		p.sendTxs(pending)
 	}
@@ -338,6 +337,7 @@ func (s *Server) handle(p *Peer, code byte, payload []byte) error {
 			return errProtocol
 		}
 		p.head.Store(m.Head)
+		p.oldest.Store(m.Oldest)
 		if m.Head > s.chain.CurrentBlock().Number() {
 			s.syncWith(p)
 		}
@@ -422,7 +422,17 @@ type syncState struct {
 	deadline time.Time
 }
 
+func (s *Server) status() *statusMsg {
+	head := s.chain.CurrentBlock()
+	return &statusMsg{Head: head.Number(), HeadHash: head.Hash(), Oldest: s.chain.OldestAvailable()}
+}
+
+// canServe reports whether p still stores block n (pruned nodes expire history).
+func canServe(p *Peer, n uint64) bool { return p.Head() >= n && p.oldest.Load() <= n }
+
 // syncWith starts downloading from p if it is ahead and no sync is running.
+// If p has already expired the blocks we need, another peer that still has
+// them (e.g. an archive node) is used instead.
 func (s *Server) syncWith(p *Peer) {
 	s.sync.mu.Lock()
 	defer s.sync.mu.Unlock()
@@ -433,11 +443,31 @@ func (s *Server) syncWith(p *Peer) {
 	if p.Head() <= head {
 		return
 	}
+	if !canServe(p, head+1+uint64(len(s.sync.buf))) {
+		alt := s.pickSyncPeer(head + 1)
+		if alt == nil {
+			s.log.Warn("no connected peer still stores the blocks we need; connect to an archive node",
+				"from", head+1, "peer", p.String(), "peerOldest", p.oldest.Load())
+			return
+		}
+		p = alt
+	}
 	if s.sync.peer != p {
 		s.sync.buf = nil
 	}
 	s.sync.peer = p
 	s.requestNextLocked(head)
+}
+
+// pickSyncPeer returns the peer with the highest head that still stores block n.
+func (s *Server) pickSyncPeer(n uint64) *Peer {
+	var best *Peer
+	for _, q := range s.Peers() {
+		if canServe(q, n) && (best == nil || q.Head() > best.Head()) {
+			best = q
+		}
+	}
+	return best
 }
 
 func (s *Server) requestNextLocked(head uint64) {
@@ -458,6 +488,16 @@ func (s *Server) onBlocks(p *Peer, run []types.BlockAndCert) error {
 	}
 	s.sync.inflight = false
 	if len(run) == 0 {
+		// The peer no longer has these blocks: remember that and try another.
+		from := s.chain.CurrentBlock().Number() + 1 + uint64(len(s.sync.buf))
+		if p.oldest.Load() <= from {
+			p.oldest.Store(from + 1)
+		}
+		s.sync.buf = nil
+		if alt := s.pickSyncPeer(s.chain.CurrentBlock().Number() + 1); alt != nil {
+			s.sync.peer = alt
+			s.requestNextLocked(s.chain.CurrentBlock().Number())
+		}
 		return nil
 	}
 	head := s.chain.CurrentBlock().Number()
@@ -570,9 +610,9 @@ func (s *Server) statusLoop() {
 		case <-s.ctx.Done():
 			return
 		case <-t.C:
-			head := s.chain.CurrentBlock()
+			st := s.status()
 			for _, p := range s.Peers() {
-				p.send(msgStatus, &statusMsg{Head: head.Number(), HeadHash: head.Hash()})
+				p.send(msgStatus, st)
 			}
 		}
 	}
