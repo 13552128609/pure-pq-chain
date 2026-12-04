@@ -20,6 +20,7 @@ import (
 	"github.com/wanchain/pure-pq-chain/client"
 	"github.com/wanchain/pure-pq-chain/core"
 	"github.com/wanchain/pure-pq-chain/crypto/pq"
+	"github.com/wanchain/pure-pq-chain/p2p"
 )
 
 const usage = `pqwallet - PQ-Chain wallet (SLH-DSA, hash-based signatures)
@@ -32,6 +33,8 @@ Commands:
   receipt   show a transaction receipt             --rpc URL TXHASH
   info      show chain info                        --rpc URL
   devnet    generate validator/user keys + genesis --out DIR [--validators N] [--accounts M] [--chainid ID] [--period S]
+  nodekey   create a P2P node identity key         --out FILE
+  psk       create a P2P pre-shared key            --out FILE
 
 Passwords come from --password-file, else env PQ_PASSWORD, else a prompt.
 Algorithms: SLH-DSA-SHAKE-128s (default, users), SLH-DSA-SHAKE-128f (validators).
@@ -45,6 +48,7 @@ func main() {
 	cmds := map[string]func([]string) error{
 		"new": cmdNew, "address": cmdAddress, "balance": cmdBalance, "transfer": cmdTransfer,
 		"receipt": cmdReceipt, "info": cmdInfo, "devnet": cmdDevnet,
+		"nodekey": cmdNodeKey, "psk": cmdPSK,
 	}
 	f, ok := cmds[os.Args[1]]
 	if !ok {
@@ -316,6 +320,66 @@ func cmdDevnet(args []string) error {
 	if err := os.WriteFile(filepath.Join(*out, "genesis.json"), data, 0o644); err != nil {
 		return err
 	}
+	// P2P: one node key per validator plus a shared PSK for the validator mesh.
+	if err := writePSK(filepath.Join(*out, "psk.txt")); err != nil {
+		return err
+	}
+	var ids []string
+	for i := 0; i < *nVal; i++ {
+		nk, err := pq.GenerateKey(p2p.NodeKeyAlg)
+		if err != nil {
+			return err
+		}
+		if err := p2p.SaveNodeKey(filepath.Join(*out, fmt.Sprintf("validator%d", i), "nodekey"), nk); err != nil {
+			return err
+		}
+		ids = append(ids, nk.Address().Hex())
+		fmt.Printf("node id %d:   %s\n", i, nk.Address())
+	}
+	fmt.Printf("psk:         %s\n", filepath.Join(*out, "psk.txt"))
+	if err := os.WriteFile(filepath.Join(*out, "nodeids.txt"), []byte(strings.Join(ids, "\n")+"\n"), 0o644); err != nil {
+		return err
+	}
 	fmt.Printf("genesis:     %s\npassword:    %s\n", filepath.Join(*out, "genesis.json"), filepath.Join(*out, "password.txt"))
+	return nil
+}
+
+func writePSK(path string) error {
+	b := make([]byte, p2p.PSKSize)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(hex.EncodeToString(b)+"\n"), 0o600)
+}
+
+func cmdNodeKey(args []string) error {
+	fs := flag.NewFlagSet("nodekey", flag.ExitOnError)
+	out := fs.String("out", "nodekey", "output file")
+	fs.Parse(args)
+	if _, err := os.Stat(*out); err == nil {
+		return fmt.Errorf("%s exists", *out)
+	}
+	k, err := pq.GenerateKey(p2p.NodeKeyAlg)
+	if err != nil {
+		return err
+	}
+	if err := p2p.SaveNodeKey(*out, k); err != nil {
+		return err
+	}
+	fmt.Printf("node id: %s\nfile:    %s\n", k.Address(), *out)
+	return nil
+}
+
+func cmdPSK(args []string) error {
+	fs := flag.NewFlagSet("psk", flag.ExitOnError)
+	out := fs.String("out", "psk.txt", "output file")
+	fs.Parse(args)
+	if _, err := os.Stat(*out); err == nil {
+		return fmt.Errorf("%s exists", *out)
+	}
+	if err := writePSK(*out); err != nil {
+		return err
+	}
+	fmt.Println("psk written to", *out, "- distribute it to trusted nodes out of band")
 	return nil
 }

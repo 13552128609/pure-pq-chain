@@ -40,6 +40,29 @@ type Pool struct {
 	mu       sync.Mutex
 	all      map[common.Hash]*types.Transaction
 	accounts map[common.Address]map[uint64]*types.Transaction
+
+	subMu sync.Mutex
+	subs  []chan *types.Transaction
+}
+
+// SubscribeNewTxs returns a channel receiving every newly admitted tx.
+func (p *Pool) SubscribeNewTxs() <-chan *types.Transaction {
+	ch := make(chan *types.Transaction, 1024)
+	p.subMu.Lock()
+	p.subs = append(p.subs, ch)
+	p.subMu.Unlock()
+	return ch
+}
+
+func (p *Pool) notify(tx *types.Transaction) {
+	p.subMu.Lock()
+	defer p.subMu.Unlock()
+	for _, ch := range p.subs {
+		select {
+		case ch <- tx:
+		default: // slow subscriber drops gossip; peers re-learn via block inclusion
+		}
+	}
 }
 
 // New creates a pool and starts following chain head events.
@@ -125,6 +148,7 @@ func (p *Pool) Add(tx *types.Transaction) error {
 	}
 	acc[tx.Nonce()] = tx
 	p.all[tx.Hash()] = tx
+	go p.notify(tx)
 	return nil
 }
 

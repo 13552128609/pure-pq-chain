@@ -43,6 +43,9 @@ type txLoc struct {
 	Index uint64
 }
 
+// ErrKnownBlock is returned when inserting a block that is already in the chain.
+var ErrKnownBlock = errors.New("block already known")
+
 // ChainHeadEvent is sent to subscribers after a new head is written.
 type ChainHeadEvent struct{ Block *types.Block }
 
@@ -267,6 +270,11 @@ func (bc *BlockChain) InsertBlock(b *types.Block) error {
 	defer bc.mu.Unlock()
 
 	parent := bc.head
+	if b.Number() <= parent.Number() {
+		if known := bc.GetBlockByNumber(b.Number()); known != nil && known.Hash() == b.Hash() {
+			return ErrKnownBlock
+		}
+	}
 	if err := bc.VerifyHeader(b, parent); err != nil {
 		return err
 	}

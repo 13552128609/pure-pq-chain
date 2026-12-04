@@ -13,6 +13,7 @@ import (
 	"github.com/wanchain/pure-pq-chain/core"
 	"github.com/wanchain/pure-pq-chain/crypto/pq"
 	"github.com/wanchain/pure-pq-chain/miner"
+	"github.com/wanchain/pure-pq-chain/p2p"
 	"github.com/wanchain/pure-pq-chain/rpcapi"
 	"github.com/wanchain/pure-pq-chain/txpool"
 )
@@ -23,12 +24,14 @@ type Config struct {
 	ValidatorKey *pq.PrivateKey // nil = non-producing node
 	HTTPAddr     string         // "" = no RPC
 	Logger       *slog.Logger
+	P2P          *p2p.Config // nil = no networking (NodeKey/Logger filled in if empty)
 }
 
 type Node struct {
 	cfg    Config
 	Chain  *core.BlockChain
 	Pool   *txpool.Pool
+	P2P    *p2p.Server
 	rpc    *rpc.Server
 	http   *http.Server
 	ln     net.Listener
@@ -61,6 +64,29 @@ func New(cfg Config) (*Node, error) {
 		}
 	}
 	n := &Node{cfg: cfg, Chain: chain, Pool: txpool.New(chain), done: make(chan struct{})}
+	if cfg.P2P != nil {
+		pc := *cfg.P2P
+		if pc.Logger == nil {
+			pc.Logger = cfg.Logger
+		}
+		if pc.NodeKey == nil {
+			path := ""
+			if cfg.DataDir != "" {
+				path = cfg.DataDir + "/nodekey"
+			}
+			var err error
+			if path == "" {
+				pc.NodeKey, err = pq.GenerateKey(p2p.NodeKeyAlg)
+			} else {
+				pc.NodeKey, err = p2p.LoadOrCreateNodeKey(path)
+			}
+			if err != nil {
+				chain.Close()
+				return nil, err
+			}
+		}
+		n.P2P = p2p.NewServer(pc, chain, n.Pool)
+	}
 	return n, nil
 }
 
@@ -81,6 +107,11 @@ func (n *Node) Start() error {
 		n.http = &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second}
 		go n.http.Serve(ln)
 		n.cfg.Logger.Info("JSON-RPC listening", "addr", ln.Addr().String())
+	}
+	if n.P2P != nil {
+		if err := n.P2P.Start(); err != nil {
+			return err
+		}
 	}
 	head := n.Chain.CurrentBlock()
 	n.cfg.Logger.Info("chain loaded", "chainId", n.Chain.Config().ChainID, "head", head.Number(), "hash", head.Hash().TerminalString())
@@ -107,6 +138,9 @@ func (n *Node) Stop() {
 	if n.cancel != nil {
 		n.cancel()
 		<-n.done
+	}
+	if n.P2P != nil {
+		n.P2P.Stop()
 	}
 	if n.http != nil {
 		ctx, c := context.WithTimeout(context.Background(), 3*time.Second)
