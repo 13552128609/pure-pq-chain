@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -18,6 +19,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "attach" {
+		os.Exit(attach(os.Args[2:]))
+	}
 	var (
 		datadir  = flag.String("datadir", "./pqdata", "data directory")
 		genesis  = flag.String("genesis", "genesis.json", "genesis file")
@@ -32,9 +36,22 @@ func main() {
 		mode     = flag.String("mode", "archive", "storage mode: \"archive\" keeps every block; \"pruned\" keeps only recent history (for validators)")
 		histDays = flag.Float64("history-days", 90, "pruned mode: days of block history to keep (converted with the genesis block period)")
 		histBlks = flag.Uint64("history-blocks", 0, "pruned mode: number of recent blocks to keep (overrides --history-days)")
+		ipcPath  = flag.String("ipcpath", "", "IPC socket for `pqnode attach` and admin_* (default <datadir>/"+ipcName+")")
+		noIPC    = flag.Bool("ipcdisable", false, "do not open the IPC endpoint")
 		verbose  = flag.Bool("v", false, "debug logging")
 	)
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), "Usage:\n  pqnode [flags]                 run a node\n  pqnode attach [endpoint]       open a JavaScript console on a running node (see pqnode attach -h)\n\nFlags:\n")
+		flag.PrintDefaults()
+	}
 	flag.Parse()
+	ipc := *ipcPath
+	if ipc == "" && !*noIPC {
+		ipc = filepath.Join(*datadir, ipcName)
+	}
+	if *noIPC {
+		ipc = ""
+	}
 
 	level := slog.LevelInfo
 	if *verbose {
@@ -51,7 +68,7 @@ func main() {
 		}
 	}
 	hist := histOpts{mode: *mode, days: *histDays, blocks: *histBlks}
-	if err := run(log, *datadir, *genesis, *keyFile, *pwFile, *httpAddr, pc, hist); err != nil {
+	if err := run(log, *datadir, *genesis, *keyFile, *pwFile, *httpAddr, ipc, pc, hist); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
@@ -125,7 +142,7 @@ func (h histOpts) retention(blockPeriod uint64) (uint64, error) {
 	return 0, fmt.Errorf("--mode must be archive or pruned")
 }
 
-func run(log *slog.Logger, datadir, genesisPath, keyFile, pwFile, httpAddr string, pc *p2p.Config, hist histOpts) error {
+func run(log *slog.Logger, datadir, genesisPath, keyFile, pwFile, httpAddr, ipcPath string, pc *p2p.Config, hist histOpts) error {
 	g, err := core.LoadGenesis(genesisPath)
 	if err != nil {
 		return err
@@ -147,7 +164,7 @@ func run(log *slog.Logger, datadir, genesisPath, keyFile, pwFile, httpAddr strin
 			return fmt.Errorf("load validator key: %w", err)
 		}
 	}
-	n, err := node.New(node.Config{DataDir: datadir, Genesis: g, ValidatorKey: key, HTTPAddr: httpAddr, Logger: log, P2P: pc,
+	n, err := node.New(node.Config{DataDir: datadir, Genesis: g, ValidatorKey: key, HTTPAddr: httpAddr, IPCPath: ipcPath, Logger: log, P2P: pc,
 		HistoryRetention: retention})
 	if err != nil {
 		return err

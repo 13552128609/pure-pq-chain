@@ -64,9 +64,13 @@ type Server struct {
 	hs    *HandshakeConfig
 	log   *slog.Logger
 
-	mu    sync.Mutex
-	peers map[*Peer]struct{}
-	ln    net.Listener
+	mu      sync.Mutex
+	peers   map[*Peer]struct{}
+	dialing map[string]bool // static peer addresses being kept connected
+	ln      net.Listener
+
+	allowMu sync.RWMutex
+	allowed map[NodeID]bool // local trusted-link allowlist (on-chain validators are always allowed)
 
 	sync syncState
 
@@ -98,27 +102,37 @@ func NewServer(cfg Config, chain *core.BlockChain, pool *txpool.Pool) *Server {
 			allowed[sp.ID] = true
 		}
 	}
-	return &Server{
+	dialing := map[string]bool{}
+	for _, sp := range cfg.StaticPeers {
+		dialing[strings.ToLower(sp.Addr)] = true
+	}
+	s := &Server{
 		cfg: cfg, chain: chain, pool: pool, log: cfg.Logger,
 		peers:    map[*Peer]struct{}{},
+		dialing:  dialing,
+		allowed:  allowed,
 		seenCons: newKnownSet(),
-		hs: &HandshakeConfig{
-			ChainID: chain.Config().ChainID.Uint64(),
-			Genesis: chain.GetBlockByNumber(0).Hash(),
-			NodeKey: cfg.NodeKey,
-			PSK:     cfg.PSK,
-			// Trusted links: locally configured nodes (own sentries) plus the
-			// node IDs of the current on-chain validator set — the validator
-			// allowlist is never distributed by hand.
-			Allowed: func(id NodeID) bool {
-				if allowed[id] {
-					return true
-				}
-				vs := chain.CurrentValidators()
-				return vs != nil && vs.HasNode(id)
-			},
+	}
+	s.hs = &HandshakeConfig{
+		ChainID: chain.Config().ChainID.Uint64(),
+		Genesis: chain.GetBlockByNumber(0).Hash(),
+		NodeKey: cfg.NodeKey,
+		PSK:     cfg.PSK,
+		// Trusted links: locally configured nodes (own sentries) plus the
+		// node IDs of the current on-chain validator set — the validator
+		// allowlist is never distributed by hand.
+		Allowed: func(id NodeID) bool {
+			s.allowMu.RLock()
+			ok := s.allowed[id]
+			s.allowMu.RUnlock()
+			if ok {
+				return true
+			}
+			vs := chain.CurrentValidators()
+			return vs != nil && vs.HasNode(id)
 		},
 	}
+	return s
 }
 
 // Start begins listening, dialing static peers and broadcasting.

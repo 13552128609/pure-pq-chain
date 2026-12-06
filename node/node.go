@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"syscall"
 	"time"
 
 	"github.com/ethereum/go-ethereum/rpc"
@@ -24,6 +26,7 @@ type Config struct {
 	Genesis      *core.Genesis
 	ValidatorKey *pq.PrivateKey // nil = non-producing node
 	HTTPAddr     string         // "" = no RPC
+	IPCPath      string         // "" = no IPC endpoint; serves eth/net/web3/pq plus admin_*
 	Logger       *slog.Logger
 	P2P          *p2p.Config // nil = no networking (NodeKey/Logger filled in if empty)
 
@@ -41,6 +44,8 @@ type Node struct {
 	rpc    *rpc.Server
 	http   *http.Server
 	ln     net.Listener
+	ipc    *rpc.Server
+	ipcLn  net.Listener
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -133,6 +138,11 @@ func (n *Node) Start() error {
 	if r := n.Chain.HistoryRetention(); r > 0 {
 		mode = fmt.Sprintf("pruned (keeps newest %d blocks)", r)
 	}
+	if n.cfg.IPCPath != "" {
+		if err := n.startIPC(mode); err != nil {
+			return err
+		}
+	}
 	n.cfg.Logger.Info("chain loaded", "chainId", n.Chain.Config().ChainID, "head", head.Number(), "hash", head.Hash().TerminalString(),
 		"mode", mode, "oldestBlockStored", n.Chain.OldestAvailable())
 	if n.cfg.ValidatorKey != nil {
@@ -162,6 +172,42 @@ func (n *Node) Start() error {
 	return nil
 }
 
+// startIPC serves the RPC API plus admin_* on a unix socket that only the
+// node's user can open.
+func (n *Node) startIPC(mode string) error {
+	path := n.cfg.IPCPath
+	if len(path) > 100 { // sun_path limit (104 on macOS, 108 on Linux)
+		return fmt.Errorf("IPC path too long (%d bytes): %s", len(path), path)
+	}
+	if _, err := os.Stat(path); err == nil {
+		if c, err := net.Dial("unix", path); err == nil {
+			c.Close()
+			return fmt.Errorf("IPC endpoint %s is in use by another node", path)
+		}
+		os.Remove(path) // stale socket from an unclean exit
+	}
+	a := &rpcapi.AdminBackend{DataDir: n.cfg.DataDir, Mode: mode, P2P: n.P2P}
+	if k := n.cfg.ValidatorKey; k != nil {
+		addr := k.Address()
+		a.Validator = &addr
+	}
+	srv, err := rpcapi.NewIPCServer(&rpcapi.Backend{Chain: n.Chain, Pool: n.Pool, Engine: engineStatus{n}}, a)
+	if err != nil {
+		return err
+	}
+	old := syscall.Umask(0o077)
+	ln, err := net.Listen("unix", path)
+	syscall.Umask(old)
+	if err != nil {
+		return err
+	}
+	os.Chmod(path, 0o600)
+	n.ipc, n.ipcLn = srv, ln
+	go srv.ServeListener(ln)
+	n.cfg.Logger.Info("IPC endpoint opened", "path", path)
+	return nil
+}
+
 // HTTPEndpoint returns the RPC URL (after Start).
 func (n *Node) HTTPEndpoint() string {
 	if n.ln == nil {
@@ -184,6 +230,11 @@ func (n *Node) Stop() {
 		n.http.Shutdown(ctx)
 		c()
 		n.rpc.Stop()
+	}
+	if n.ipcLn != nil {
+		n.ipcLn.Close()
+		n.ipc.Stop()
+		os.Remove(n.cfg.IPCPath)
 	}
 	n.Chain.Close()
 }

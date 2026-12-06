@@ -10,6 +10,21 @@
 - `rpcapi`：eth_* 子集 + `pq_chainInfo` / `pq_getValidators`
 - `cmd/pqnode`、`cmd/pqwallet`
 
+## 本地 7 节点网络与控制台（IPC attach）
+```bash
+./scripts/devnet.sh start              # 一键启动 7 个验证者（首次运行自动生成密钥和 genesis）
+./scripts/devnet.sh status             # 各节点高度、头块哈希、证书签名数
+./scripts/devnet.sh attach 0           # 进入验证者 0 的 JavaScript 控制台（走 IPC）
+./scripts/devnet.sh exec 0 'admin.peers'
+./scripts/devnet.sh stop               # 停止（数据保留）；reset 删除全部数据
+
+pqnode attach                          # 连接 ./pqdata/pqnode.ipc；也可以给 IPC 路径或 http://host:port
+pqnode attach --exec 'pq.consensusStatus' devnet7/v0/pqnode.ipc
+```
+- 每个节点默认在 `<datadir>/pqnode.ipc` 打开 IPC（Unix socket，权限 0600，只有节点所属用户能连接）；`--ipcpath` 改路径，`--ipcdisable` 关闭
+- IPC 上除 `eth` / `net` / `web3` / `pq` 外，还提供只走本地的管理接口 `admin`：`admin.nodeInfo`、`admin.peers`、`admin.addPeer("0xID@host:port")`、`admin.datadir`；HTTP RPC 不提供 `admin`
+- 控制台基于 go-ethereum 的 console（web3.js，支持 Tab 补全和历史记录），另有 `pq.chainInfo`、`pq.validators`、`pq.validatorStatus`、`pq.consensusStatus`、`pq.getCommitCert(n)`
+
 ## 存储模式：归档节点与裁剪节点
 ```bash
 pqnode --mode archive ...                          # 默认：保留全部区块（归档节点、区块浏览器、RPC 服务）

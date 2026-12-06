@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # One-command local devnet: N validators (default 7) producing blocks on this machine.
 #
-#   ./scripts/devnet.sh start     build, create the devnet on first run, start all validators
-#   ./scripts/devnet.sh status    height, head hash and head-certificate signers of every node
-#   ./scripts/devnet.sh stop      stop all validators (chain data is kept; `start` resumes)
-#   ./scripts/devnet.sh logs [i]  follow the log of validator i (default 0)
-#   ./scripts/devnet.sh reset     stop and delete the devnet (keys, genesis, chain data)
+#   ./scripts/devnet.sh start            build, create the devnet on first run, start all validators
+#   ./scripts/devnet.sh status           height, head hash and head-certificate signers of every node
+#   ./scripts/devnet.sh stop             stop all validators (chain data is kept; `start` resumes)
+#   ./scripts/devnet.sh logs [i]         follow the log of validator i (default 0)
+#   ./scripts/devnet.sh attach [i]       JavaScript console on validator i over IPC (eth, pq, admin ...)
+#   ./scripts/devnet.sh exec [i] 'JS'    run one statement on validator i, e.g. exec 0 'admin.peers.length'
+#   ./scripts/devnet.sh reset            stop and delete the devnet (keys, genesis, chain data)
 #
 # Settings (environment variables, read when the devnet is first created):
 #   N=7  PERIOD=5  EPOCH=17280  ACCOUNTS=3  BOND=0  EPOCH_REWARD=0
@@ -124,6 +126,8 @@ case "${1:-}" in
   status) status ;;
   stop)   stop ;;
   logs)   tail -f "$DIR/v${2:-0}.log" ;;
+  attach) exec "$BIN/pqnode" attach "$DIR/v${2:-0}/pqnode.ipc" ;;
+  exec)   exec "$BIN/pqnode" attach --exec "${3:?usage: $0 exec I 'statement'}" "$DIR/v${2:-0}/pqnode.ipc" ;;
   reset)  stop; rm -rf "$DIR"; echo "deleted $DIR" ;;
-  *)      sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *)      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
