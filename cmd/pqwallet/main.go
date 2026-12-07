@@ -32,7 +32,9 @@ Commands:
   transfer  send coins                             --rpc URL --key FILE --to ADDR --value AMOUNT [--gasprice WEI] [--wait]
   receipt   show a transaction receipt             --rpc URL TXHASH
   info      show chain info                        --rpc URL
-  devnet    generate validator/user keys + genesis --out DIR [--validators N] [--accounts M] [--network devnet|testnet|mainnet] [--chainid ID] [--period S]
+  init      create a network: validator/user keys + genesis
+            --out DIR [--network devnet|testnet|mainnet] [--validators N] [--accounts M] [--period S] [--chainid ID]
+            ("devnet" is an alias of init, kept for old scripts)
   deploy    deploy a solc artifact                --artifact X.json [--args '["a",1]'] --key FILE
   token     ERC-20 tokens:
               token deploy   --name N --symbol S --supply 1000000 --key FILE
@@ -60,7 +62,7 @@ func main() {
 	}
 	cmds := map[string]func([]string) error{
 		"new": cmdNew, "address": cmdAddress, "balance": cmdBalance, "transfer": cmdTransfer,
-		"receipt": cmdReceipt, "info": cmdInfo, "devnet": cmdDevnet,
+		"receipt": cmdReceipt, "info": cmdInfo, "init": cmdInit, "devnet": cmdInit,
 		"nodekey": cmdNodeKey, "psk": cmdPSK,
 		"deploy": cmdDeploy, "token": cmdToken,
 		"validator-status": cmdValidatorStatus, "evidence-submit": cmdEvidenceSubmit,
@@ -279,10 +281,11 @@ func cmdInfo(args []string) error {
 	return nil
 }
 
-// cmdDevnet creates a ready-to-run local network: validator keys (128f, fast
-// signing), user keys (128s), a password file and genesis.json.
-func cmdDevnet(args []string) error {
-	fs := flag.NewFlagSet("devnet", flag.ExitOnError)
+// cmdInit (alias "devnet") creates a ready-to-run network for --network:
+// validator keys (128f, fast signing), user keys (128s), a password file and
+// genesis.json.
+func cmdInit(args []string) error {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	out := fs.String("out", "./devnet", "output directory")
 	nVal := fs.Int("validators", 1, "number of validators")
 	nAcc := fs.Int("accounts", 3, "number of funded user accounts")

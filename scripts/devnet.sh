@@ -49,7 +49,7 @@ build() { # skipped when bin/ is newer than every Go source file (set BUILD=1 to
 
 create() {
   echo "creating devnet in $DIR: $N validators, ${PERIOD}s blocks, epoch $EPOCH"
-  "$BIN/pqwallet" devnet --out "$DIR" --validators "$N" --accounts "$ACCOUNTS" --period "$PERIOD" \
+  "$BIN/pqwallet" init --network devnet --out "$DIR" --validators "$N" --accounts "$ACCOUNTS" --period "$PERIOD" \
     --epoch "$EPOCH" --bond "$BOND" --epoch-reward "$EPOCH_REWARD" >"$DIR.create.log" 2>&1 ||
     { cat "$DIR.create.log"; exit 1; }
   mv "$DIR.create.log" "$DIR/create.log"

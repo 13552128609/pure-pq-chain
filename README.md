@@ -99,7 +99,7 @@ pqnode --datadir full --genesis devnet/genesis.json --peers sentry-host:31002
 ## 快速开始
 ```bash
 go build -o bin/ ./cmd/...
-./bin/pqwallet devnet --out devnet --validators 1 --accounts 2 --period 5
+./bin/pqwallet init --out devnet --validators 1 --accounts 2 --period 5
 ./bin/pqnode --datadir devnet/data --genesis devnet/genesis.json \
   --validator-key devnet/validator0/UTC--*.json --password-file devnet/password.txt
 ./bin/pqwallet transfer --key devnet/keystore/<file>.json --password-file devnet/password.txt \
@@ -121,7 +121,7 @@ go test -run xxx -bench . ./crypto/pq/
 | SLH-DSA-SHAKE-128f（验证者） | ~65 ms | ~3.8 ms | 17,088 B |
 
 ## 参数
-- 网络与 chainId：devnet = 7777、testnet = 9999、mainnet = 8888。`pqwallet devnet --network testnet ...` 生成对应 chainId 的 genesis（默认 devnet；同时给 `--chainid` 时必须一致）；`pqnode --network mainnet ...` 会在 genesis 的 chainId 不符时拒绝启动，防止拿错 genesis；`pq_chainInfo` 返回 `network` 字段（不在表中的为 `custom`）
+- 网络与 chainId：devnet = 7777、testnet = 9999、mainnet = 8888。`pqwallet init --network testnet ...` 生成对应 chainId 的 genesis（`pqwallet devnet` 是 `init` 的别名，旧脚本照用）（默认 devnet；同时给 `--chainid` 时必须一致）；`pqnode --network mainnet ...` 会在 genesis 的 chainId 不符时拒绝启动，防止拿错 genesis；`pq_chainInfo` 返回 `network` 字段（不在表中的为 `custom`）
 - 转账 gas = 21000 + 3000（SLH-DSA 验签附加）= 24000
 - 区块上限 4 MB，单笔交易上限 128 KB
 - M1 暂不支持合约（`to` 为空或带 data 的交易会被拒绝），EVM 在 M4 接入
