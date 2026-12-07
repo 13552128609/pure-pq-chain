@@ -28,9 +28,9 @@ HTTP_BASE=${HTTP_BASE:-8545}
 MODE=${MODE:-archive}
 BIN=$ROOT/bin
 
-rpc() { # rpc URL METHOD [PARAMS]
-  curl -s -m 3 -X POST -H 'content-type: application/json' \
-    --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$2\",\"params\":${3:-[]}}" "$1" 2>/dev/null |
+rpc() { # rpc URL METHOD [PARAMS]; prints null when the node is not reachable (yet)
+  { curl -s -m 3 -X POST -H 'content-type: application/json' \
+    --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$2\",\"params\":${3:-[]}}" "$1" 2>/dev/null || true; } |
     python3 -c 'import json,sys
 try: print(json.dumps(json.load(sys.stdin).get("result")))
 except Exception: print("null")'

@@ -35,6 +35,10 @@ type Config struct {
 	// eth_call / eth_estimateGas / eth_getLogs work is aborted.
 	RPCTimeout    time.Duration // default 10s
 	RPCBatchLimit int           // max calls in one batch request, default 100
+	// Per-client-IP rate limit on the HTTP endpoint (loopback exempt, see
+	// rpcapi.RateLimiter). RPCRate < 0 disables it; 0 = default.
+	RPCRate  float64 // calls per second per IP, default 50
+	RPCBurst int     // bucket size, default 200
 
 	// HistoryRetention: 0 = archive node (keep every block); otherwise keep
 	// only the newest N blocks' bodies, receipts, tx lookups and certificates.
@@ -45,6 +49,8 @@ const (
 	DefaultRPCTimeout     = 10 * time.Second
 	DefaultRPCBatchLimit  = 100
 	RPCBatchResponseLimit = 25 << 20 // bytes across one batch's responses
+	DefaultRPCRate        = 50       // calls per second per client IP
+	DefaultRPCBurst       = 200
 )
 
 type Node struct {
@@ -146,7 +152,14 @@ func (n *Node) Start() error {
 		n.rpc, n.ln = srv, ln
 		// WriteTimeout also sets the per-request deadline inside geth's rpc
 		// server (it answers 100 ms before it with a timeout error).
-		n.http = &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+		rate, burst := n.cfg.RPCRate, n.cfg.RPCBurst
+		if rate == 0 {
+			rate = DefaultRPCRate
+		}
+		if burst <= 0 {
+			burst = DefaultRPCBurst
+		}
+		n.http = &http.Server{Handler: rpcapi.NewRateLimiter(rate, burst).Wrap(srv), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 			WriteTimeout: timeout + 100*time.Millisecond, IdleTimeout: 2 * time.Minute}
 		go n.http.Serve(ln)
 		n.cfg.Logger.Info("JSON-RPC listening", "addr", ln.Addr().String())

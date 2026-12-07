@@ -41,6 +41,8 @@ func main() {
 		noIPC    = flag.Bool("ipcdisable", false, "do not open the IPC endpoint")
 		rpcTO    = flag.Duration("rpc-timeout", node.DefaultRPCTimeout, "HTTP JSON-RPC: abort a request (eth_call, eth_getLogs, ...) after this long")
 		rpcBatch = flag.Int("rpc-batch-limit", node.DefaultRPCBatchLimit, "HTTP JSON-RPC: max calls in one batch request")
+		rpcRate  = flag.Float64("rpc-rate", node.DefaultRPCRate, "HTTP JSON-RPC: calls per second allowed per client IP (batch = one per call; loopback exempt; 0 disables)")
+		rpcBurst = flag.Int("rpc-burst", node.DefaultRPCBurst, "HTTP JSON-RPC: calls a client IP may make at once before --rpc-rate applies")
 		verbose  = flag.Bool("v", false, "debug logging")
 	)
 	flag.Usage = func() {
@@ -71,7 +73,7 @@ func main() {
 		}
 	}
 	hist := histOpts{mode: *mode, days: *histDays, blocks: *histBlks}
-	if err := run(log, *datadir, *genesis, *keyFile, *pwFile, *httpAddr, ipc, pc, hist, *rpcTO, *rpcBatch); err != nil {
+	if err := run(log, *datadir, *genesis, *keyFile, *pwFile, *httpAddr, ipc, pc, hist, *rpcTO, *rpcBatch, *rpcRate, *rpcBurst); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
@@ -145,7 +147,7 @@ func (h histOpts) retention(blockPeriod uint64) (uint64, error) {
 	return 0, fmt.Errorf("--mode must be archive or pruned")
 }
 
-func run(log *slog.Logger, datadir, genesisPath, keyFile, pwFile, httpAddr, ipcPath string, pc *p2p.Config, hist histOpts, rpcTimeout time.Duration, rpcBatch int) error {
+func run(log *slog.Logger, datadir, genesisPath, keyFile, pwFile, httpAddr, ipcPath string, pc *p2p.Config, hist histOpts, rpcTimeout time.Duration, rpcBatch int, rpcRate float64, rpcBurst int) error {
 	g, err := core.LoadGenesis(genesisPath)
 	if err != nil {
 		return err
@@ -167,7 +169,7 @@ func run(log *slog.Logger, datadir, genesisPath, keyFile, pwFile, httpAddr, ipcP
 			return fmt.Errorf("load validator key: %w", err)
 		}
 	}
-	n, err := node.New(node.Config{DataDir: datadir, Genesis: g, ValidatorKey: key, HTTPAddr: httpAddr, IPCPath: ipcPath, RPCTimeout: rpcTimeout, RPCBatchLimit: rpcBatch, Logger: log, P2P: pc,
+	n, err := node.New(node.Config{DataDir: datadir, Genesis: g, ValidatorKey: key, HTTPAddr: httpAddr, IPCPath: ipcPath, RPCTimeout: rpcTimeout, RPCBatchLimit: rpcBatch, RPCRate: rpcRateOpt(rpcRate), RPCBurst: rpcBurst, Logger: log, P2P: pc,
 		HistoryRetention: retention})
 	if err != nil {
 		return err
@@ -196,4 +198,12 @@ func password(file string) (string, error) {
 		return pw, nil
 	}
 	return "", fmt.Errorf("validator key needs --password-file or PQ_PASSWORD")
+}
+
+// rpcRateOpt maps the --rpc-rate flag (0 = off) to node.Config.RPCRate (0 = default, < 0 = off).
+func rpcRateOpt(r float64) float64 {
+	if r <= 0 {
+		return -1
+	}
+	return r
 }
