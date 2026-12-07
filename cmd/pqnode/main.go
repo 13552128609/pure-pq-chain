@@ -26,6 +26,7 @@ func main() {
 	var (
 		datadir  = flag.String("datadir", "./pqdata", "data directory")
 		genesis  = flag.String("genesis", "genesis.json", "genesis file")
+		network  = flag.String("network", "", "refuse to start unless the genesis is for this network: devnet (chain id 7777), testnet (9999) or mainnet (8888)")
 		keyFile  = flag.String("validator-key", "", "validator keystore file (enables block production)")
 		pwFile   = flag.String("password-file", "", "file holding the keystore password (or env PQ_PASSWORD)")
 		httpAddr = flag.String("http", "127.0.0.1:8545", "JSON-RPC listen address (empty to disable)")
@@ -73,7 +74,7 @@ func main() {
 		}
 	}
 	hist := histOpts{mode: *mode, days: *histDays, blocks: *histBlks}
-	if err := run(log, *datadir, *genesis, *keyFile, *pwFile, *httpAddr, ipc, pc, hist, *rpcTO, *rpcBatch, *rpcRate, *rpcBurst); err != nil {
+	if err := run(log, *network, *datadir, *genesis, *keyFile, *pwFile, *httpAddr, ipc, pc, hist, *rpcTO, *rpcBatch, *rpcRate, *rpcBurst); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
@@ -147,10 +148,15 @@ func (h histOpts) retention(blockPeriod uint64) (uint64, error) {
 	return 0, fmt.Errorf("--mode must be archive or pruned")
 }
 
-func run(log *slog.Logger, datadir, genesisPath, keyFile, pwFile, httpAddr, ipcPath string, pc *p2p.Config, hist histOpts, rpcTimeout time.Duration, rpcBatch int, rpcRate float64, rpcBurst int) error {
+func run(log *slog.Logger, network, datadir, genesisPath, keyFile, pwFile, httpAddr, ipcPath string, pc *p2p.Config, hist histOpts, rpcTimeout time.Duration, rpcBatch int, rpcRate float64, rpcBurst int) error {
 	g, err := core.LoadGenesis(genesisPath)
 	if err != nil {
 		return err
+	}
+	if network != "" {
+		if err := core.CheckNetwork(network, g.ChainID); err != nil {
+			return fmt.Errorf("%s: %w", genesisPath, err)
+		}
 	}
 	retention, err := hist.retention(g.Config().BlockPeriod)
 	if err != nil {

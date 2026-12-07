@@ -78,6 +78,7 @@ func (api *PQAPI) ChainInfo() map[string]interface{} {
 	cfg := api.b.Chain.Config()
 	return map[string]interface{}{
 		"chainId":        (*hexutil.Big)(cfg.ChainID),
+		"network":        networkName(cfg.ChainID.Uint64()),
 		"blockPeriod":    cfg.BlockPeriod,
 		"minGasPrice":    (*hexutil.Big)(cfg.MinGasPrice),
 		"transferGas":    core.IntrinsicGas(nil),
@@ -108,4 +109,12 @@ func (api *PQAPI) GetValidatorStatus() (map[string]interface{}, error) {
 		},
 		"validators": vals,
 	}, nil
+}
+
+// networkName is the named network of a chain ID, or "custom".
+func networkName(id uint64) string {
+	if n := core.NetworkName(id); n != "" {
+		return n
+	}
+	return "custom"
 }

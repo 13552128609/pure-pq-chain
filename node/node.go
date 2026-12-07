@@ -179,7 +179,11 @@ func (n *Node) Start() error {
 			return err
 		}
 	}
-	n.cfg.Logger.Info("chain loaded", "chainId", n.Chain.Config().ChainID, "head", head.Number(), "hash", head.Hash().TerminalString(),
+	network := core.NetworkName(n.Chain.Config().ChainID.Uint64())
+	if network == "" {
+		network = "custom"
+	}
+	n.cfg.Logger.Info("chain loaded", "network", network, "chainId", n.Chain.Config().ChainID, "head", head.Number(), "hash", head.Hash().TerminalString(),
 		"mode", mode, "oldestBlockStored", n.Chain.OldestAvailable())
 	if n.cfg.ValidatorKey != nil {
 		statePath := ""

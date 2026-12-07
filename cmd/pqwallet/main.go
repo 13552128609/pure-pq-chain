@@ -32,7 +32,7 @@ Commands:
   transfer  send coins                             --rpc URL --key FILE --to ADDR --value AMOUNT [--gasprice WEI] [--wait]
   receipt   show a transaction receipt             --rpc URL TXHASH
   info      show chain info                        --rpc URL
-  devnet    generate validator/user keys + genesis --out DIR [--validators N] [--accounts M] [--chainid ID] [--period S]
+  devnet    generate validator/user keys + genesis --out DIR [--validators N] [--accounts M] [--network devnet|testnet|mainnet] [--chainid ID] [--period S]
   deploy    deploy a solc artifact                --artifact X.json [--args '["a",1]'] --key FILE
   token     ERC-20 tokens:
               token deploy   --name N --symbol S --supply 1000000 --key FILE
@@ -286,12 +286,22 @@ func cmdDevnet(args []string) error {
 	out := fs.String("out", "./devnet", "output directory")
 	nVal := fs.Int("validators", 1, "number of validators")
 	nAcc := fs.Int("accounts", 3, "number of funded user accounts")
-	chainID := fs.Uint64("chainid", 7777, "chain id")
+	network := fs.String("network", "devnet", "network the genesis is for: devnet (chain id 7777), testnet (9999) or mainnet (8888)")
+	chainID := fs.Uint64("chainid", 0, "chain id (default: the --network's; must match it when both are given)")
 	period := fs.Uint64("period", 5, "block period in seconds")
 	epoch := fs.Uint64("epoch", core.DefaultEpochLength, "epoch length in blocks (validator changes apply at epoch ends)")
 	bondS := fs.String("bond", "0", "validator bond in PQC (minted for genesis validators; required to add one)")
 	rewardS := fs.String("epoch-reward", "0", "PQC minted into the reward pool each epoch")
 	fs.Parse(args)
+	netID, err := core.NetworkChainID(*network)
+	if err != nil {
+		return err
+	}
+	if *chainID == 0 {
+		*chainID = netID
+	} else if *chainID != netID {
+		return fmt.Errorf("--chainid %d does not match --network %s (chain id %d)", *chainID, *network, netID)
+	}
 	bond, err := parseCoinOrZero(*bondS)
 	if err != nil {
 		return fmt.Errorf("--bond: %w", err)
