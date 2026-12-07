@@ -34,7 +34,12 @@ Commands:
   info      show chain info                        --rpc URL
   init      create a network: validator/user keys + genesis
             --out DIR [--network devnet|testnet|mainnet] [--validators N] [--accounts M] [--period S] [--chainid ID]
+            [--alloc ADDRESS=AMOUNT ...] [--alloc-file F]   (generates all keys locally: for devnets and rehearsals)
             ("devnet" is an alias of init, kept for old scripts)
+  validator-info  public genesis entry of a validator --key VALIDATOR.json --nodekey FILE [--out FILE]
+  genesis   assemble a genesis from validator-info files (testnet / mainnet; no private keys involved)
+            --network testnet|mainnet --validators v0.json,v1.json,... [--alloc ADDRESS=AMOUNT ...] [--alloc-file F]
+            [--period S] [--epoch N] [--bond PQC] [--epoch-reward PQC] [--timestamp UNIX] [--out genesis.json]
   deploy    deploy a solc artifact                --artifact X.json [--args '["a",1]'] --key FILE
   token     ERC-20 tokens:
               token deploy   --name N --symbol S --supply 1000000 --key FILE
@@ -62,7 +67,7 @@ func main() {
 	}
 	cmds := map[string]func([]string) error{
 		"new": cmdNew, "address": cmdAddress, "balance": cmdBalance, "transfer": cmdTransfer,
-		"receipt": cmdReceipt, "info": cmdInfo, "init": cmdInit, "devnet": cmdInit,
+		"receipt": cmdReceipt, "info": cmdInfo, "init": cmdInit, "devnet": cmdInit, "genesis": cmdGenesis, "validator-info": cmdValidatorInfo,
 		"nodekey": cmdNodeKey, "psk": cmdPSK,
 		"deploy": cmdDeploy, "token": cmdToken,
 		"validator-status": cmdValidatorStatus, "evidence-submit": cmdEvidenceSubmit,
@@ -295,6 +300,9 @@ func cmdInit(args []string) error {
 	epoch := fs.Uint64("epoch", core.DefaultEpochLength, "epoch length in blocks (validator changes apply at epoch ends)")
 	bondS := fs.String("bond", "0", "validator bond in PQC (minted for genesis validators; required to add one)")
 	rewardS := fs.String("epoch-reward", "0", "PQC minted into the reward pool each epoch")
+	var allocs allocFlag
+	fs.Var(&allocs, "alloc", "ADDRESS=AMOUNT: also fund this address with AMOUNT PQC (repeatable)")
+	allocFile := fs.String("alloc-file", "", `JSON file {"0xADDRESS": "AMOUNT_PQC", ...} of extra balances`)
 	fs.Parse(args)
 	netID, err := core.NetworkChainID(*network)
 	if err != nil {
@@ -366,6 +374,12 @@ func cmdInit(args []string) error {
 		}
 		g.Alloc[k.Address()] = core.GenesisAccount{Balance: (*math.HexOrDecimal256)(fund)}
 		fmt.Printf("account %d:   %s  (%s)\n", i, k.Address(), path)
+	}
+	if err := addAllocs(g.Alloc, allocs, *allocFile); err != nil {
+		return err
+	}
+	for _, a := range allocs {
+		fmt.Printf("alloc:       %s PQC\n", strings.Replace(a, "=", " ", 1))
 	}
 	data, _ := json.MarshalIndent(&g, "", "  ")
 	if err := os.WriteFile(filepath.Join(*out, "genesis.json"), data, 0o644); err != nil {

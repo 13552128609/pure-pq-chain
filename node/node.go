@@ -65,7 +65,9 @@ type Node struct {
 	ipc    *rpc.Server
 	ipcLn  net.Listener
 	cancel context.CancelFunc
-	done   chan struct{}
+	done   chan struct{} // closed when the engine loop returns
+	// engineRunning is set once Start has launched the engine loop.
+	engineRunning bool
 }
 
 func New(cfg Config) (*Node, error) {
@@ -183,7 +185,7 @@ func (n *Node) Start() error {
 	if network == "" {
 		network = "custom"
 	}
-	n.cfg.Logger.Info("chain loaded", "network", network, "chainId", n.Chain.Config().ChainID, "head", head.Number(), "hash", head.Hash().TerminalString(),
+	n.cfg.Logger.Info("chain loaded", "network", network, "chainId", n.Chain.Config().ChainID, "genesis", n.Chain.GetBlockByNumber(0).Hash(), "head", head.Number(), "hash", head.Hash().TerminalString(),
 		"mode", mode, "oldestBlockStored", n.Chain.OldestAvailable())
 	if n.cfg.ValidatorKey != nil {
 		statePath := ""
@@ -205,9 +207,8 @@ func (n *Node) Start() error {
 		vs := n.Chain.CurrentValidators()
 		n.cfg.Logger.Info("BFT validator enabled", "validator", n.cfg.ValidatorKey.Address(), "alg", n.cfg.ValidatorKey.Alg(),
 			"validators", vs.Size(), "quorum", vs.Quorum())
+		n.engineRunning = true
 		go func() { n.Engine.Run(ctx); close(n.done) }()
-	} else {
-		close(n.done)
 	}
 	return nil
 }
@@ -261,6 +262,8 @@ func (n *Node) HTTPEndpoint() string {
 func (n *Node) Stop() {
 	if n.cancel != nil {
 		n.cancel()
+	}
+	if n.engineRunning { // Start may have failed before launching the engine
 		<-n.done
 	}
 	if n.P2P != nil {

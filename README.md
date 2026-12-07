@@ -26,6 +26,37 @@ pqnode attach --exec 'pq.consensusStatus' devnet7/v0/pqnode.ipc
 - HTTP RPC 的防滥用限制：单个请求最长 `--rpc-timeout`（默认 10s，超时中止 EVM 和日志扫描）、一次批量最多 `--rpc-batch-limit` 条（默认 100，响应合计 25 MB）、`eth_getLogs` 一次最多 10000 个块且最多返回 10000 条、请求体 5 MB；按客户端 IP 限频 `--rpc-rate`（默认每秒 50 次调用，批量按条数计，IPv6 按 /64）+ `--rpc-burst`（默认 200），超出返回 HTTP 429 / `-32005`，`--rpc-rate 0` 关闭。本机（loopback）请求不限频；本机的反向代理需设置 `X-Forwarded-For` 或 `X-Real-IP`，节点会按其中的客户端 IP 限频（只信任来自 loopback 的这两个头）。验证者不建议对公网开放 HTTP RPC
 - 控制台基于 go-ethereum 的 console（web3.js，支持 Tab 补全和历史记录），另有 `pq.chainInfo`、`pq.validators`、`pq.validatorStatus`、`pq.consensusStatus`、`pq.getCommitCert(n)`
 
+## 启动 devnet / testnet / mainnet
+
+| 网络 | chainId | genesis 怎么来 | 启动脚本 |
+| --- | --- | --- | --- |
+| devnet | 7777 | `pqwallet init` 在一台机器上生成全部密钥和 genesis | `./scripts/devnet.sh start`（本机 N 个验证者） |
+| testnet | 9999 | 各验证者自己生成密钥，协调人用 `pqwallet genesis` 汇总（私钥不出本机） | 每台机器 `./scripts/node.sh -c node.env start` |
+| mainnet | 8888 | 同 testnet | 同 testnet；验证者的 HTTP RPC 必须只监听本机 |
+
+**testnet / mainnet 的 genesis 流程**
+
+```bash
+# 1. 每个验证者在自己机器上（初始出块人）
+pqwallet new --dir keys --alg SLH-DSA-SHAKE-128f      # 验证者签名密钥（128f）
+pqwallet nodekey --out nodekey                        # P2P 节点身份
+pqwallet validator-info --key keys/UTC--*.json --nodekey nodekey --out v0.json   # 只含公开信息，交给协调人
+
+# 2. 协调人汇总：验证者 + 初始余额
+pqwallet genesis --network testnet --validators v0.json,v1.json,...,v6.json \
+    --alloc 0xUSER_ADDRESS=1000000 --alloc-file alloc.json \
+    --period 5 --timestamp 1798761600 --out genesis.json   # 打印 genesis hash
+pqwallet psk --out psk.txt                              # 验证者之间共享，线下分发
+
+# 3. 每个节点（复制 networks/testnet/node.env.example 为 node.env 并修改）
+./scripts/node.sh -c node.env start     # 另有 run / stop / status / logs / attach
+```
+
+- `--alloc 地址=数量`（单位 PQC，可重复）或 `--alloc-file`（JSON：`{"0x地址": "数量"}`）把指定用户写入 genesis；同一地址多次出现会累加。`pqwallet init` 也支持这两个参数
+- 固定 `--timestamp` 后，相同输入得到相同 genesis hash，任何人都能复核；节点启动日志 `chain loaded ... genesis=0x...` 和 `admin.nodeInfo.genesis` 显示 hash
+- `pqwallet genesis` 会检查：验证者必须是 128f、地址与公钥匹配、node ID 不为空、没有重复
+- `node.sh` 用 `--network` 启动，genesis 的 chainId 与网络不符时节点拒绝启动；mainnet 验证者若把 HTTP RPC 开到非本机地址，脚本拒绝启动
+
 ## 存储模式：归档节点与裁剪节点
 ```bash
 pqnode --mode archive ...                          # 默认：保留全部区块（归档节点、区块浏览器、RPC 服务）
