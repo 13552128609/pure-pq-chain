@@ -30,10 +30,22 @@ type Config struct {
 	Logger       *slog.Logger
 	P2P          *p2p.Config // nil = no networking (NodeKey/Logger filled in if empty)
 
+	// RPC limits for the HTTP endpoint (0 = default). A request running
+	// longer than RPCTimeout is answered with a timeout error and its
+	// eth_call / eth_estimateGas / eth_getLogs work is aborted.
+	RPCTimeout    time.Duration // default 10s
+	RPCBatchLimit int           // max calls in one batch request, default 100
+
 	// HistoryRetention: 0 = archive node (keep every block); otherwise keep
 	// only the newest N blocks' bodies, receipts, tx lookups and certificates.
 	HistoryRetention uint64
 }
+
+const (
+	DefaultRPCTimeout     = 10 * time.Second
+	DefaultRPCBatchLimit  = 100
+	RPCBatchResponseLimit = 25 << 20 // bytes across one batch's responses
+)
 
 type Node struct {
 	cfg    Config
@@ -119,12 +131,23 @@ func (n *Node) Start() error {
 		if err != nil {
 			return err
 		}
+		timeout, batch := n.cfg.RPCTimeout, n.cfg.RPCBatchLimit
+		if timeout <= 0 {
+			timeout = DefaultRPCTimeout
+		}
+		if batch <= 0 {
+			batch = DefaultRPCBatchLimit
+		}
+		srv.SetBatchLimits(batch, RPCBatchResponseLimit)
 		ln, err := net.Listen("tcp", n.cfg.HTTPAddr)
 		if err != nil {
 			return err
 		}
 		n.rpc, n.ln = srv, ln
-		n.http = &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second}
+		// WriteTimeout also sets the per-request deadline inside geth's rpc
+		// server (it answers 100 ms before it with a timeout error).
+		n.http = &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+			WriteTimeout: timeout + 100*time.Millisecond, IdleTimeout: 2 * time.Minute}
 		go n.http.Serve(ln)
 		n.cfg.Logger.Info("JSON-RPC listening", "addr", ln.Addr().String())
 	}
@@ -195,6 +218,7 @@ func (n *Node) startIPC(mode string) error {
 	if err != nil {
 		return err
 	}
+	srv.SetBatchLimits(DefaultRPCBatchLimit, RPCBatchResponseLimit)
 	old := syscall.Umask(0o077)
 	ln, err := net.Listen("unix", path)
 	syscall.Umask(old)

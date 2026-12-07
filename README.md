@@ -23,6 +23,7 @@ pqnode attach --exec 'pq.consensusStatus' devnet7/v0/pqnode.ipc
 ```
 - 每个节点默认在 `<datadir>/pqnode.ipc` 打开 IPC（Unix socket，权限 0600，只有节点所属用户能连接）；`--ipcpath` 改路径，`--ipcdisable` 关闭
 - IPC 上除 `eth` / `net` / `web3` / `pq` 外，还提供只走本地的管理接口 `admin`：`admin.nodeInfo`、`admin.peers`、`admin.addPeer("0xID@host:port")`、`admin.datadir`；HTTP RPC 不提供 `admin`
+- HTTP RPC 的防滥用限制：单个请求最长 `--rpc-timeout`（默认 10s，超时中止 EVM 和日志扫描）、一次批量最多 `--rpc-batch-limit` 条（默认 100，响应合计 25 MB）、`eth_getLogs` 一次最多 10000 个块且最多返回 10000 条、请求体 5 MB。验证者不建议对公网开放 HTTP RPC
 - 控制台基于 go-ethereum 的 console（web3.js，支持 Tab 补全和历史记录），另有 `pq.chainInfo`、`pq.validators`、`pq.validatorStatus`、`pq.consensusStatus`、`pq.getCommitCert(n)`
 
 ## 存储模式：归档节点与裁剪节点

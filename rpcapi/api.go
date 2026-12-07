@@ -163,7 +163,7 @@ func (e *revertError) Error() string          { return e.msg }
 func (e *revertError) ErrorCode() int         { return 3 }
 func (e *revertError) ErrorData() interface{} { return e.data }
 
-func (api *EthAPI) Call(args CallArgs, n *rpc.BlockNumber) (hexutil.Bytes, error) {
+func (api *EthAPI) Call(ctx context.Context, args CallArgs, n *rpc.BlockNumber) (hexutil.Bytes, error) {
 	bn := rpc.LatestBlockNumber
 	if n != nil {
 		bn = *n
@@ -172,7 +172,9 @@ func (api *EthAPI) Call(args CallArgs, n *rpc.BlockNumber) (hexutil.Bytes, error
 	if err != nil {
 		return nil, err
 	}
-	res, err := api.b.Chain.Call(args.msg(), b)
+	msg := args.msg()
+	msg.Ctx = ctx
+	res, err := api.b.Chain.Call(msg, b)
 	if err != nil {
 		return nil, err
 	}
@@ -189,8 +191,10 @@ func (api *EthAPI) Call(args CallArgs, n *rpc.BlockNumber) (hexutil.Bytes, error
 	return res.Return, nil
 }
 
-func (api *EthAPI) EstimateGas(args CallArgs, n *rpc.BlockNumber) (hexutil.Uint64, error) {
-	g, err := api.b.Chain.EstimateGas(args.msg())
+func (api *EthAPI) EstimateGas(ctx context.Context, args CallArgs, n *rpc.BlockNumber) (hexutil.Uint64, error) {
+	msg := args.msg()
+	msg.Ctx = ctx
+	g, err := api.b.Chain.EstimateGas(msg)
 	var re *core.RevertError
 	if errors.As(err, &re) {
 		return 0, &revertError{msg: re.Error(), data: hexutil.Encode(re.Data)}
@@ -214,9 +218,9 @@ func (api *EthAPI) resolve(n *rpc.BlockNumber, def uint64) uint64 {
 	return uint64(*n)
 }
 
-func (api *EthAPI) GetLogs(f FilterArgs) ([]*gethtypes.Log, error) {
+func (api *EthAPI) GetLogs(ctx context.Context, f FilterArgs) ([]*gethtypes.Log, error) {
 	head := api.b.Chain.CurrentBlock().Number()
-	q := core.FilterQuery{From: api.resolve(f.FromBlock, head), To: api.resolve(f.ToBlock, head)}
+	q := core.FilterQuery{From: api.resolve(f.FromBlock, head), To: api.resolve(f.ToBlock, head), Ctx: ctx}
 	if f.BlockHash != nil {
 		b := api.b.Chain.GetBlockByHash(*f.BlockHash)
 		if b == nil {

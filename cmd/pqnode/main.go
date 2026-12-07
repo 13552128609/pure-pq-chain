@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/wanchain/pure-pq-chain/core"
@@ -38,6 +39,8 @@ func main() {
 		histBlks = flag.Uint64("history-blocks", 0, "pruned mode: number of recent blocks to keep (overrides --history-days)")
 		ipcPath  = flag.String("ipcpath", "", "IPC socket for `pqnode attach` and admin_* (default <datadir>/"+ipcName+")")
 		noIPC    = flag.Bool("ipcdisable", false, "do not open the IPC endpoint")
+		rpcTO    = flag.Duration("rpc-timeout", node.DefaultRPCTimeout, "HTTP JSON-RPC: abort a request (eth_call, eth_getLogs, ...) after this long")
+		rpcBatch = flag.Int("rpc-batch-limit", node.DefaultRPCBatchLimit, "HTTP JSON-RPC: max calls in one batch request")
 		verbose  = flag.Bool("v", false, "debug logging")
 	)
 	flag.Usage = func() {
@@ -68,7 +71,7 @@ func main() {
 		}
 	}
 	hist := histOpts{mode: *mode, days: *histDays, blocks: *histBlks}
-	if err := run(log, *datadir, *genesis, *keyFile, *pwFile, *httpAddr, ipc, pc, hist); err != nil {
+	if err := run(log, *datadir, *genesis, *keyFile, *pwFile, *httpAddr, ipc, pc, hist, *rpcTO, *rpcBatch); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
@@ -142,7 +145,7 @@ func (h histOpts) retention(blockPeriod uint64) (uint64, error) {
 	return 0, fmt.Errorf("--mode must be archive or pruned")
 }
 
-func run(log *slog.Logger, datadir, genesisPath, keyFile, pwFile, httpAddr, ipcPath string, pc *p2p.Config, hist histOpts) error {
+func run(log *slog.Logger, datadir, genesisPath, keyFile, pwFile, httpAddr, ipcPath string, pc *p2p.Config, hist histOpts, rpcTimeout time.Duration, rpcBatch int) error {
 	g, err := core.LoadGenesis(genesisPath)
 	if err != nil {
 		return err
@@ -164,7 +167,7 @@ func run(log *slog.Logger, datadir, genesisPath, keyFile, pwFile, httpAddr, ipcP
 			return fmt.Errorf("load validator key: %w", err)
 		}
 	}
-	n, err := node.New(node.Config{DataDir: datadir, Genesis: g, ValidatorKey: key, HTTPAddr: httpAddr, IPCPath: ipcPath, Logger: log, P2P: pc,
+	n, err := node.New(node.Config{DataDir: datadir, Genesis: g, ValidatorKey: key, HTTPAddr: httpAddr, IPCPath: ipcPath, RPCTimeout: rpcTimeout, RPCBatchLimit: rpcBatch, Logger: log, P2P: pc,
 		HistoryRetention: retention})
 	if err != nil {
 		return err

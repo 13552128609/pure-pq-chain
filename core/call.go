@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/big"
@@ -21,7 +22,13 @@ type CallMsg struct {
 	Gas   uint64 // 0 = block gas limit
 	Value *big.Int
 	Data  []byte
+	// Ctx, when set, aborts the simulation once it is done (RPC timeout or
+	// client gone); the call then fails with ErrCallAborted.
+	Ctx context.Context
 }
+
+// ErrCallAborted is returned when CallMsg.Ctx ended before the call finished.
+var ErrCallAborted = errors.New("execution aborted (timeout or request cancelled)")
 
 // CallResult is the outcome of a simulated message.
 type CallResult struct {
@@ -69,7 +76,17 @@ func (bc *BlockChain) Call(msg CallMsg, b *types.Block) (*CallResult, error) {
 		GasLimit: gas - SigVerifyGas, GasPrice: zero, GasFeeCap: zero, GasTipCap: zero}
 	evm := newEVM(ctx, sdb, header)
 	evm.SetTxContext(gcore.NewEVMTxContext(m))
+	if msg.Ctx != nil {
+		if msg.Ctx.Err() != nil {
+			return nil, ErrCallAborted
+		}
+		stop := context.AfterFunc(msg.Ctx, evm.Cancel)
+		defer stop()
+	}
 	res, err := gcore.ApplyMessage(evm, m, gcore.NewGasPool(gas))
+	if evm.Cancelled() {
+		return nil, ErrCallAborted
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -108,6 +125,9 @@ func (bc *BlockChain) EstimateGas(msg CallMsg) (uint64, error) {
 		mid := (lo + hi) / 2
 		msg.Gas = mid
 		r, err := bc.Call(msg, head)
+		if errors.Is(err, ErrCallAborted) {
+			return 0, err
+		}
 		if err != nil || r.Err != nil {
 			lo = mid
 		} else {
@@ -155,10 +175,15 @@ type FilterQuery struct {
 	From, To  uint64
 	Addresses []common.Address
 	Topics    [][]common.Hash // per position: any-of; empty = wildcard
+	Ctx       context.Context // optional: stop scanning once done
 }
 
-// MaxLogRange bounds a single eth_getLogs scan.
-const MaxLogRange = 10000
+const (
+	// MaxLogRange bounds a single eth_getLogs scan (in blocks).
+	MaxLogRange = 10000
+	// MaxLogResults bounds the number of logs one eth_getLogs may return.
+	MaxLogResults = 10000
+)
 
 // GetLogs scans receipts in [From, To] for matching logs.
 func (bc *BlockChain) GetLogs(q FilterQuery) ([]*gethtypes.Log, error) {
@@ -170,6 +195,9 @@ func (bc *BlockChain) GetLogs(q FilterQuery) ([]*gethtypes.Log, error) {
 	}
 	var out []*gethtypes.Log
 	for n := q.From; n <= q.To; n++ {
+		if q.Ctx != nil && n%64 == 0 && q.Ctx.Err() != nil {
+			return nil, ErrCallAborted
+		}
 		b := bc.GetBlockByNumber(n)
 		if b == nil {
 			break
@@ -177,6 +205,9 @@ func (bc *BlockChain) GetLogs(q FilterQuery) ([]*gethtypes.Log, error) {
 		for _, r := range bc.GetReceipts(b.Hash()) {
 			for _, l := range r.Logs {
 				if matchLog(l, q) {
+					if len(out) == MaxLogResults {
+						return nil, fmt.Errorf("query returned more than %d logs, narrow the block range or filter", MaxLogResults)
+					}
 					out = append(out, l)
 				}
 			}
