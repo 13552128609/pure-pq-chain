@@ -1,6 +1,8 @@
-# PQ-Chain — 纯抗量子链（M1）
+# PQ-Chain — 纯抗量子链
 
 全部签名仅使用 NIST FIPS 205 **SLH-DSA**（纯 hash），地址 20 字节兼容 EVM，复用 go-ethereum 的 StateDB / trie / rlp / rpc。
+
+里程碑 M1–M6 已完成（下文按里程碑记录，后面的里程碑可能修改前面的行为，以较新的一节为准）。
 
 ## M1 已完成
 - `crypto/pq`：SLH-DSA-SHAKE-128s/128f 封装（CIRCL）、地址派生、域分离、Argon2id+AES-256-GCM keystore
@@ -67,6 +69,16 @@ pqnode --mode pruned --history-blocks 200000 ...   # 或直接指定保留的区
 - 裁剪节点删除过期区块的区块体、收据、交易索引和证书；状态、验证者集合、区块号→哈希索引和 genesis 保留
 - 从头同步的节点会通过 Status 消息得知每个对等节点最早保存的块，自动向仍有该历史的节点（归档节点）请求
 
+## M6 已完成：验证者激励
+- 手续费全部进入手续费池 `0x…fa02`（即 EVM 的 coinbase），不再直接归提议者
+- 每块：提议者得到本块手续费的 10%，另加 5% × 区块头 `parentSigners` 位图中收录的签名比例（激励收录父块提交证书）
+- 每个 epoch 末：增发 `--epoch-reward` 进入池子；每个验证者最多得到池子的 1/n，按参与度折算；参与度 < 95% 或处于关押期拿不到，< 50% 标记为不活跃；未发出的部分销毁
+- 保证金 `--bond`（单位 PQC，默认 0）：genesis 验证者由 genesis 铸造进 `0x…fa03`，新增验证者随 valset 交易存入；离开一个 epoch 后退还
+- 双签罚没：任何人把两张冲突投票作为证据发往 `0x…fa05`，销毁保证金的 10% 并关押 1 个 epoch（不发奖励，仍在集合中）；证据 2 个 epoch 内有效，重复证据被拒绝
+- 以上比例都可在 genesis 的 `rewards` 中配置；`pqwallet init` / `pqwallet genesis` 支持 `--bond`、`--epoch-reward`、`--epoch`
+- 钱包与 RPC：`pqwallet validator-status`、`pqwallet evidence-submit`、`pq_getValidatorStatus`
+- 测试 `tests/11_m6_incentives.sh`：4 个真实验证者进程，保证金 100 → 双签后 90 并被关押
+
 ## M5 已完成：JS SDK、压测、测试套件
 - `cmd/pqwasm` → `sdk/js/pqchain.wasm`：把节点自己的 SLH-DSA、keystore、交易编码代码编译成 WebAssembly，JS 与链共用同一份实现
 - `sdk/js`（`pqchain-sdk`）：`PQKey`（生成 / 种子 / keystore / 签名）与 `PQWallet`（ethers v6 Signer，可直接用于 `ethers.Contract` / `ContractFactory`）
@@ -84,7 +96,7 @@ await (await token.transfer(to, ethers.parseEther("1"))).wait();
 ```
 
 ## M4 已完成：EVM、Solidity、ERC-20
-- 交易执行改为 go-ethereum 的状态转换（Cancun 规则），每笔交易额外收 3000 gas 的 SLH-DSA 验签附加费；无 base fee，手续费全部归提议者；EVM 回滚的交易照常上链（status 0）并扣 gas
+- 交易执行改为 go-ethereum 的状态转换（Cancun 规则），每笔交易额外收 3000 gas 的 SLH-DSA 验签附加费；无 base fee，手续费全部归提议者（M6 起改为进入手续费池，见上文 M6）；EVM 回滚的交易照常上链（status 0）并扣 gas
 - 预编译：**移除 ecrecover（0x01）**，调用它返回 `address(0)`；新增 **SLH-DSA 验签预编译 `0x…0901`**（输入 `alg ‖ 32 字节消息 ‖ 公钥 ‖ 签名`，域 `PQCHAIN/EVM/v1`；128s 40k gas、128f 100k gas）
 - 合约（`contracts/src`，solc 0.8.28 编译产物内嵌进钱包）：`PQToken`（ERC-20，不含依赖 ecrecover 的 permit）、`TokenFactory`、`PQVerify` 库 + `PQVerifyDemo`
 - RPC：`eth_call`（含回滚原因）、`eth_estimateGas`、`eth_getCode`、`eth_getStorageAt`、`eth_getLogs`；收据带 logs / contractAddress / logsBloom
@@ -141,8 +153,10 @@ go build -o bin/ ./cmd/...
 ## 测试
 ```bash
 go test ./...
+go test ./crypto/pq/ -run ACVP -v              # NIST ACVP（FIPS 205）向量，经本链 crypto/pq 的函数逐字节比对
 go test -tags openssl ./crypto/pq/osslref/     # 需要 OpenSSL >= 3.5 运行库
 go test -run xxx -bench . ./crypto/pq/
+./tests/run_all.sh                             # 01–11 全部测试（RACE=1 含竞态检测），见 tests/README.md
 ```
 
 ## 实测性能（i7-6700HQ）
@@ -151,8 +165,12 @@ go test -run xxx -bench . ./crypto/pq/
 | SLH-DSA-SHAKE-128s（用户） | ~1.35 s | ~1.4 ms | 7,856 B |
 | SLH-DSA-SHAKE-128f（验证者） | ~65 ms | ~3.8 ms | 17,088 B |
 
+7 验证者实网（2026-12-05）：持续 56.5 TPS，单块最多 528 笔转账（约 4 MB）。
+
 ## 参数
 - 网络与 chainId：devnet = 7777、testnet = 9999、mainnet = 8888。`pqwallet init --network testnet ...` 生成对应 chainId 的 genesis（`pqwallet devnet` 是 `init` 的别名，旧脚本照用）（默认 devnet；同时给 `--chainid` 时必须一致）；`pqnode --network mainnet ...` 会在 genesis 的 chainId 不符时拒绝启动，防止拿错 genesis；`pq_chainInfo` 返回 `network` 字段（不在表中的为 `custom`）
 - 转账 gas = 21000 + 3000（SLH-DSA 验签附加）= 24000
-- 区块上限 4 MB，单笔交易上限 128 KB
-- M1 暂不支持合约（`to` 为空或带 data 的交易会被拒绝），EVM 在 M4 接入
+- 区块上限 4 MB（含签名），单笔交易上限 256 KB
+- 区块 gas 上限默认 30,000,000，最低 gas 价格默认 1 gwei，无 base fee
+- 默认出块间隔 5 秒、epoch 17,280 块（约 1 天）；验证者上限 64 个，法定票数 ⌊2n/3⌋+1
+- 交易池：每账户 64 笔、总计 8,192 笔，替换需加价 10%
