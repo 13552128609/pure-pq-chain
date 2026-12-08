@@ -115,8 +115,15 @@ func New(cfg Config) *Engine {
 	if cfg.Broadcast == nil {
 		cfg.Broadcast = func(interface{}) {}
 	}
-	return &Engine{cfg: cfg, chain: cfg.Chain, log: cfg.Logger,
+	e := &Engine{cfg: cfg, chain: cfg.Chain, log: cfg.Logger,
 		events: make(chan interface{}, 4096), timeouts: make(chan interface{}, 64), stopped: make(chan struct{})}
+	// Accept messages for the next height right away, before Run enters it:
+	// with the window at 0 everything arriving between attaching the engine
+	// and Run would be ignored.
+	if cfg.Chain != nil {
+		e.curHeight.Store(cfg.Chain.CurrentBlock().Number() + 1)
+	}
+	return e
 }
 
 // Status returns the current consensus position.

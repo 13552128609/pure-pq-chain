@@ -139,3 +139,21 @@ func TestConsensusWindow(t *testing.T) {
 		t.Fatalf("far proposal: %v", err)
 	}
 }
+
+// A freshly created engine (attached to P2P before Run) already accepts
+// messages for the next height instead of ignoring everything.
+func TestNewEngineAcceptsNextHeight(t *testing.T) {
+	keys := []*pq.PrivateKey{seedKey(t, 1), seedKey(t, 2), seedKey(t, 3), seedKey(t, 4)}
+	db, _ := core.OpenDatabase("")
+	chain, err := core.NewBlockChain(db, genesisFor(keys, common.Address{1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := New(Config{Chain: chain})
+	if !e.inWindow(1, 0, false) {
+		t.Fatal("new engine ignores the next height before Run")
+	}
+	if e.inWindow(3, 0, false) {
+		t.Fatal("window too wide")
+	}
+}

@@ -166,6 +166,27 @@ func (n *Node) Start() error {
 		go n.http.Serve(ln)
 		n.cfg.Logger.Info("JSON-RPC listening", "addr", ln.Addr().String())
 	}
+	// The consensus engine is created and attached BEFORE the P2P server
+	// starts, so consensus messages that arrive right after start-up reach
+	// it (it starts running at the end of Start).
+	if n.cfg.ValidatorKey != nil {
+		statePath := ""
+		if n.cfg.DataDir != "" {
+			statePath = n.cfg.DataDir + "/signstate.json"
+		}
+		signer, err := consensus.NewSigner(n.cfg.ValidatorKey, n.Chain.Config().ChainID, statePath)
+		if err != nil {
+			return err
+		}
+		ecfg := consensus.Config{Chain: n.Chain, Pool: n.Pool, Signer: signer, Logger: n.cfg.Logger}
+		if n.P2P != nil {
+			ecfg.Broadcast = n.P2P.BroadcastConsensus
+		}
+		n.Engine = consensus.New(ecfg)
+		if n.P2P != nil {
+			n.P2P.SetConsensus(n.Engine)
+		}
+	}
 	if n.P2P != nil {
 		if err := n.P2P.Start(); err != nil {
 			return err
@@ -187,23 +208,7 @@ func (n *Node) Start() error {
 	}
 	n.cfg.Logger.Info("chain loaded", "network", network, "chainId", n.Chain.Config().ChainID, "genesis", n.Chain.GetBlockByNumber(0).Hash(), "head", head.Number(), "hash", head.Hash().TerminalString(),
 		"mode", mode, "oldestBlockStored", n.Chain.OldestAvailable())
-	if n.cfg.ValidatorKey != nil {
-		statePath := ""
-		if n.cfg.DataDir != "" {
-			statePath = n.cfg.DataDir + "/signstate.json"
-		}
-		signer, err := consensus.NewSigner(n.cfg.ValidatorKey, n.Chain.Config().ChainID, statePath)
-		if err != nil {
-			return err
-		}
-		ecfg := consensus.Config{Chain: n.Chain, Pool: n.Pool, Signer: signer, Logger: n.cfg.Logger}
-		if n.P2P != nil {
-			ecfg.Broadcast = n.P2P.BroadcastConsensus
-		}
-		n.Engine = consensus.New(ecfg)
-		if n.P2P != nil {
-			n.P2P.SetConsensus(n.Engine)
-		}
+	if n.Engine != nil {
 		vs := n.Chain.CurrentValidators()
 		n.cfg.Logger.Info("BFT validator enabled", "validator", n.cfg.ValidatorKey.Address(), "alg", n.cfg.ValidatorKey.Alg(),
 			"validators", vs.Size(), "quorum", vs.Quorum())

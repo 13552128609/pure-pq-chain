@@ -196,3 +196,51 @@ func TestSyncPeerTimeoutBans(t *testing.T) {
 		t.Fatal("banned peer picked as sync source")
 	}
 }
+
+// fakeEngine ignores messages until ready, then accepts them.
+type fakeEngine struct {
+	ready bool
+	votes int
+}
+
+func (f *fakeEngine) AddProposal(*types.Proposal) error { return nil }
+func (f *fakeEngine) AddVote(*types.Vote) error {
+	if !f.ready {
+		return types.ErrConsensusIgnored
+	}
+	f.votes++
+	return nil
+}
+
+// A consensus message the engine could not use yet (no engine attached, or
+// outside its window) must not be recorded as seen: the sender rebroadcasts
+// the same bytes, and once the message is usable the copy must get through.
+func TestIgnoredConsensusMessageIsNotRecorded(t *testing.T) {
+	s, _ := limitsServer(t, "")
+	p, _ := testPeer()
+	payload, _ := rlp.EncodeToBytes(&types.Vote{Type: types.Prevote, Height: 5, Validator: common.Address{1}, Sig: []byte{1}})
+
+	// 1. No engine attached yet (start-up window).
+	if err := s.onConsensus(p, msgVote, payload); err != nil {
+		t.Fatal(err)
+	}
+	// 2. Engine attached but the message is outside its window.
+	eng := &fakeEngine{}
+	s.SetConsensus(eng)
+	if err := s.onConsensus(p, msgVote, payload); err != nil {
+		t.Fatal(err)
+	}
+	// 3. The engine can use it now: the same bytes must reach it.
+	eng.ready = true
+	if err := s.onConsensus(p, msgVote, payload); err != nil {
+		t.Fatal(err)
+	}
+	if eng.votes != 1 {
+		t.Fatalf("engine received the rebroadcast %d times, want 1", eng.votes)
+	}
+	// 4. Once accepted, further copies are deduplicated.
+	s.onConsensus(p, msgVote, payload)
+	if eng.votes != 1 {
+		t.Fatalf("accepted message delivered again (%d)", eng.votes)
+	}
+}

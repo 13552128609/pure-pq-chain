@@ -28,13 +28,19 @@ func consHash(code byte, payload []byte) common.Hash {
 // onConsensus validates a proposal/vote (signature checks happen in the
 // engine's Add* methods), then relays it to the other validator peers so a
 // missing direct link does not stall the round.
+//
+// A message is recorded in seenCons only once the engine accepted it. One
+// the engine could not use yet (no engine attached, height or round outside
+// its window, unknown validator set) is not recorded: validators rebroadcast
+// the same bytes every few seconds, and a recorded hash would make us drop
+// every later copy - by the time the message became usable, we could no
+// longer receive it.
 func (s *Server) onConsensus(p *Peer, code byte, payload []byte) error {
 	h := consHash(code, payload)
 	p.knownCon.Add(h)
 	if s.seenCons.Has(h) {
 		return nil
 	}
-	s.seenCons.Add(h)
 
 	s.consMu.RLock()
 	c := s.consensus
@@ -64,12 +70,13 @@ func (s *Server) onConsensus(p *Peer, code byte, payload []byte) error {
 		err = c.AddVote(v)
 	}
 	if errors.Is(err, types.ErrConsensusIgnored) {
-		return nil // not verified: neither relay nor penalize
+		return nil // not verified: neither record, relay nor penalize
 	}
 	if err != nil {
 		s.log.Warn("invalid consensus message", "peer", p.String(), "err", err)
 		return errProtocol
 	}
+	s.seenCons.Add(h)
 	s.relayConsensus(code, h, msg, p)
 	return nil
 }
