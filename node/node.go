@@ -213,6 +213,31 @@ func (n *Node) Start() error {
 	return nil
 }
 
+// clearStaleSocket makes path free for a new unix socket. A socket left by
+// an unclean exit (nobody listening) is removed; anything else at that path -
+// a live socket, a regular file, a directory, a symlink - is an error and is
+// never deleted.
+func clearStaleSocket(path string) error {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("IPC path %s exists and is not a socket (set --ipcpath to another path)", path)
+	}
+	if c, err := net.Dial("unix", path); err == nil {
+		c.Close()
+		return fmt.Errorf("IPC endpoint %s is in use by another node", path)
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("remove stale IPC socket %s: %w", path, err)
+	}
+	return nil
+}
+
 // startIPC serves the RPC API plus admin_* on a unix socket that only the
 // node's user can open.
 func (n *Node) startIPC(mode string) error {
@@ -220,12 +245,8 @@ func (n *Node) startIPC(mode string) error {
 	if len(path) > 100 { // sun_path limit (104 on macOS, 108 on Linux)
 		return fmt.Errorf("IPC path too long (%d bytes): %s", len(path), path)
 	}
-	if _, err := os.Stat(path); err == nil {
-		if c, err := net.Dial("unix", path); err == nil {
-			c.Close()
-			return fmt.Errorf("IPC endpoint %s is in use by another node", path)
-		}
-		os.Remove(path) // stale socket from an unclean exit
+	if err := clearStaleSocket(path); err != nil {
+		return err
 	}
 	a := &rpcapi.AdminBackend{DataDir: n.cfg.DataDir, Mode: mode, P2P: n.P2P}
 	if k := n.cfg.ValidatorKey; k != nil {
