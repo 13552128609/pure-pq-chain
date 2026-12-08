@@ -9,6 +9,12 @@ import (
 	"github.com/wanchain/pure-pq-chain/crypto/pq"
 )
 
+// ErrConsensusIgnored is returned by the engine for a well-formed consensus
+// message that is not useful now (outside the height/round window, or its
+// validator set is not known yet). The network layer must not relay it (it was
+// not verified) and must not penalize the sender for it.
+var ErrConsensusIgnored = errors.New("consensus message ignored")
+
 // Domain separation for consensus signatures.
 const (
 	DomainVote     = "PQCHAIN/VOTE/v1"

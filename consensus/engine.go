@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -46,7 +47,11 @@ type Engine struct {
 	log      *slog.Logger
 	events   chan interface{} // network messages (may drop under overload)
 	timeouts chan interface{} // timers and start events (never dropped)
-	seen     sync.Map         // message hash -> struct{}: skip re-verifying duplicates
+	seen     sync.Map         // hash of a VERIFIED message -> struct{}: skip duplicates
+
+	// curHeight/curRound mirror height/round for the network goroutines
+	// (AddProposal/AddVote) to filter messages without touching loop state.
+	curHeight, curRound atomic.Uint64
 
 	// height state (owned by the run loop)
 	height      uint64
@@ -120,45 +125,89 @@ func (e *Engine) Status() Status {
 	return e.status
 }
 
+// MaxRoundsAhead bounds how far beyond the current round a message may be.
+// Rounds only advance by timeouts or by f+1 validators moving ahead, so honest
+// traffic never needs more; the bound keeps per-round state (proposals of up
+// to 4 MB, vote sets, round-skip scans) small.
+const MaxRoundsAhead = 8
+
+// inWindow reports whether a message for (h, r) can matter now: the current
+// height (rounds up to MaxRoundsAhead ahead), the next height (its first
+// rounds), or a late precommit for the block just committed. Anything else is
+// dropped before any signature check and is never relayed.
+func (e *Engine) inWindow(h, r uint64, latePrecommit bool) bool {
+	H, R := e.curHeight.Load(), e.curRound.Load()
+	switch {
+	case H == 0:
+		return false // not running yet
+	case h == H:
+		return r <= R+MaxRoundsAhead
+	case h == H+1:
+		return r <= MaxRoundsAhead
+	case h+1 == H:
+		return latePrecommit
+	}
+	return false
+}
+
 // AddProposal is called by the network layer. Signature checks run in the
 // caller's goroutine so the engine loop stays fast.
+//
+// Returns types.ErrConsensusIgnored for a message that is well formed but not
+// useful now (outside the height/round window, unknown validator set): the
+// network layer must neither relay it nor punish the sender. Deduplication
+// happens only after the signature verified, so a forged copy of a proposal
+// cannot shadow the genuine one.
 func (e *Engine) AddProposal(p *types.Proposal) error {
 	if p == nil || p.Block == nil || p.Block.Number() != p.Height {
 		return errors.New("malformed proposal")
 	}
-	key := types.RLPHashBytes(types.ProposalSignBytes(e.chain.Config().ChainID, p))
-	if _, dup := e.seen.LoadOrStore(key, struct{}{}); dup {
-		return nil
+	if !e.inWindow(p.Height, p.Round, false) {
+		return types.ErrConsensusIgnored
+	}
+	if p.Block.Stripped().Size() > core.MaxBlockSize {
+		return errors.New("proposed block too large")
 	}
 	vs, err := e.chain.ValidatorSetAt(p.Height)
 	if err != nil {
-		return nil // too far ahead; we will sync
+		return types.ErrConsensusIgnored
 	}
 	if p.Proposer != vs.Proposer(p.Height, p.Round) {
 		return errors.New("proposal from wrong proposer")
 	}
+	msg := types.ProposalSignBytes(e.chain.Config().ChainID, p)
 	rec, _ := vs.Get(p.Proposer)
-	if !pq.Verify(rec.PublicKey(), types.DomainProposal, types.ProposalSignBytes(e.chain.Config().ChainID, p), p.Sig) {
+	if !pq.Verify(rec.PublicKey(), types.DomainProposal, msg, p.Sig) {
 		return errors.New("invalid proposal signature")
+	}
+	if _, dup := e.seen.LoadOrStore(types.RLPHashBytes(msg), struct{}{}); dup {
+		return nil
 	}
 	e.post(proposalEvent{p})
 	return nil
 }
 
-// AddVote is called by the network layer.
+// AddVote is called by the network layer (see AddProposal for the results).
 func (e *Engine) AddVote(v *types.Vote) error {
 	if v == nil || (v.Type != types.Prevote && v.Type != types.Precommit) {
 		return errors.New("malformed vote")
 	}
-	if _, dup := e.seen.LoadOrStore(v.Hash(), struct{}{}); dup {
+	if !e.inWindow(v.Height, v.Round, v.Type == types.Precommit) {
+		return types.ErrConsensusIgnored
+	}
+	key := v.Hash()
+	if _, dup := e.seen.Load(key); dup {
 		return nil
 	}
 	vs, err := e.chain.ValidatorSetAt(v.Height)
 	if err != nil {
-		return nil
+		return types.ErrConsensusIgnored
 	}
 	if err := vs.VerifyVote(e.chain.Config().ChainID, v); err != nil {
 		return err
+	}
+	if _, dup := e.seen.LoadOrStore(key, struct{}{}); dup {
+		return nil
 	}
 	e.post(voteEvent{v})
 	return nil
@@ -261,6 +310,8 @@ func (e *Engine) handle(ev interface{}) {
 
 func (e *Engine) setStatus() {
 	names := map[Step]string{StepPropose: "propose", StepPrevote: "prevote", StepPrecommit: "precommit"}
+	e.curRound.Store(e.round)
+	e.curHeight.Store(e.height)
 	e.statusMu.Lock()
 	e.status = Status{Height: e.height, Round: e.round, Step: names[e.step], Locked: e.lockedBlock != nil}
 	e.statusMu.Unlock()

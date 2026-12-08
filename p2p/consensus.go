@@ -1,6 +1,8 @@
 package p2p
 
 import (
+	"errors"
+
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/wanchain/pure-pq-chain/core/types"
@@ -37,6 +39,11 @@ func (s *Server) onConsensus(p *Peer, code byte, payload []byte) error {
 	s.consMu.RLock()
 	c := s.consensus
 	s.consMu.RUnlock()
+	if c == nil {
+		// No engine (sentry / full node): we cannot verify the message, so we
+		// must not relay it. Validators are connected to each other directly.
+		return nil
+	}
 
 	var err error
 	var msg interface{}
@@ -47,18 +54,17 @@ func (s *Server) onConsensus(p *Peer, code byte, payload []byte) error {
 			return errProtocol
 		}
 		msg = prop
-		if c != nil {
-			err = c.AddProposal(prop)
-		}
+		err = c.AddProposal(prop)
 	case msgVote:
 		v := new(types.Vote)
 		if rlp.DecodeBytes(payload, v) != nil {
 			return errProtocol
 		}
 		msg = v
-		if c != nil {
-			err = c.AddVote(v)
-		}
+		err = c.AddVote(v)
+	}
+	if errors.Is(err, types.ErrConsensusIgnored) {
+		return nil // not verified: neither relay nor penalize
 	}
 	if err != nil {
 		s.log.Warn("invalid consensus message", "peer", p.String(), "err", err)
