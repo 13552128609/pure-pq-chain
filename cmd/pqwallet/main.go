@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"math/big"
@@ -324,6 +325,17 @@ func cmdInit(args []string) error {
 	if _, err := os.Stat(filepath.Join(*out, "genesis.json")); err == nil {
 		return fmt.Errorf("%s already contains a genesis.json", *out)
 	}
+	// Reject bad parameters before any key is generated or written.
+	if *period == 0 {
+		return errors.New("--period must be >= 1")
+	}
+	if *nVal < 1 || *nVal > core.MaxValidators {
+		return fmt.Errorf("--validators must be 1..%d", core.MaxValidators)
+	}
+	rp := &core.RewardParams{ValidatorBond: (*math.HexOrDecimal256)(bond), EpochReward: (*math.HexOrDecimal256)(epochReward)}
+	if err := rp.Check(); err != nil {
+		return err
+	}
 	pwb := make([]byte, 16)
 	rand.Read(pwb)
 	pw := hex.EncodeToString(pwb)
@@ -339,7 +351,7 @@ func cmdInit(args []string) error {
 		Alloc:       map[common.Address]core.GenesisAccount{},
 	}
 	if bond.Sign() > 0 || epochReward.Sign() > 0 {
-		g.Rewards = &core.RewardParams{ValidatorBond: (*math.HexOrDecimal256)(bond), EpochReward: (*math.HexOrDecimal256)(epochReward)}
+		g.Rewards = rp
 	}
 	for i := 0; i < *nVal; i++ {
 		k, err := pq.GenerateKey(pq.AlgSLHDSASHAKE128f)
@@ -380,6 +392,9 @@ func cmdInit(args []string) error {
 	}
 	for _, a := range allocs {
 		fmt.Printf("alloc:       %s PQC\n", strings.Replace(a, "=", " ", 1))
+	}
+	if err := g.Validate(); err != nil { // the same check pqnode runs on load
+		return err
 	}
 	data, _ := json.MarshalIndent(&g, "", "  ")
 	if err := os.WriteFile(filepath.Join(*out, "genesis.json"), data, 0o644); err != nil {

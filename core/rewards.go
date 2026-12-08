@@ -64,11 +64,24 @@ func addBond(db *state.StateDB, a common.Address, amt *big.Int) {
 	setNum(db, types.BondAddress, bondKey(a), new(big.Int).Add(getNum(db, types.BondAddress, bondKey(a)), amt))
 }
 
+// capAt limits amt to from's balance. geth's SubBalance does not check for
+// underflow, so a system transfer larger than the source balance would wrap
+// it to ~2^256. Genesis validation keeps parameters in range; this is the
+// second line of defence, and it is deterministic, so all nodes agree.
+func capAt(db *state.StateDB, from common.Address, amt *big.Int) *uint256.Int {
+	bal := db.GetBalance(from)
+	u, overflow := uint256.FromBig(amt)
+	if overflow || u.Cmp(bal) > 0 {
+		return bal.Clone()
+	}
+	return u
+}
+
 func move(db *state.StateDB, from, to common.Address, amt *big.Int) {
 	if amt.Sign() <= 0 {
 		return
 	}
-	u := uint256.MustFromBig(amt)
+	u := capAt(db, from, amt)
 	db.SubBalance(from, u, tracing.BalanceChangeTransfer)
 	db.AddBalance(to, u, tracing.BalanceChangeTransfer)
 }
@@ -77,8 +90,9 @@ func burn(db *state.StateDB, from common.Address, amt *big.Int) {
 	if amt.Sign() <= 0 {
 		return
 	}
-	db.SubBalance(from, uint256.MustFromBig(amt), tracing.BalanceChangeUnspecified)
-	setNum(db, types.RewardsAddress, burnedKey(), new(big.Int).Add(getNum(db, types.RewardsAddress, burnedKey()), amt))
+	u := capAt(db, from, amt)
+	db.SubBalance(from, u, tracing.BalanceChangeUnspecified)
+	setNum(db, types.RewardsAddress, burnedKey(), new(big.Int).Add(getNum(db, types.RewardsAddress, burnedKey()), u.ToBig()))
 }
 
 func bps(x *big.Int, b uint64) *big.Int {

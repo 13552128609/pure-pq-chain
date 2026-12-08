@@ -97,6 +97,12 @@ type RewardParams struct {
 	EvidenceMaxAgeEpochs *uint64               `json:"evidenceMaxAgeEpochs,omitempty"` // how old evidence may be (default 2)
 }
 
+// Check validates the parameters with defaults applied (see RewardConfig.Validate).
+func (p *RewardParams) Check() error {
+	c := p.resolve()
+	return c.Validate()
+}
+
 // RewardConfig is RewardParams with defaults applied.
 type RewardConfig struct {
 	ProposerShareBps, ProposerBonusBps, SlashBps, MinParticipationBps, InactiveBps uint64
@@ -193,6 +199,68 @@ func (g *Genesis) Validate() error {
 	}
 	if _, err := g.ValidatorSet(); err != nil {
 		return fmt.Errorf("genesis: %w", err)
+	}
+	rc := g.Rewards.resolve()
+	if err := rc.Validate(); err != nil {
+		return fmt.Errorf("genesis: rewards: %w", err)
+	}
+	// Everything minted at genesis must fit comfortably in a uint256 balance:
+	// allocations plus one bond per validator, with headroom for epoch rewards.
+	total := new(big.Int)
+	for addr, acc := range g.Alloc {
+		if acc.Balance == nil {
+			continue
+		}
+		b := (*big.Int)(acc.Balance)
+		if b.Sign() < 0 {
+			return fmt.Errorf("genesis: negative balance for %s", addr)
+		}
+		total.Add(total, b)
+	}
+	total.Add(total, new(big.Int).Mul(rc.ValidatorBond, big.NewInt(int64(len(g.Validators)))))
+	if total.Cmp(maxGenesisSupply) >= 0 {
+		return errors.New("genesis: allocations plus validator bonds exceed 2^200 wei")
+	}
+	return nil
+}
+
+// Upper bounds for genesis parameters. They are far above any sensible value
+// and exist so that no arithmetic on balances can wrap a uint256.
+var (
+	maxGenesisSupply = new(big.Int).Lsh(big.NewInt(1), 200)
+	maxEpochReward   = new(big.Int).Lsh(big.NewInt(1), 128)
+)
+
+const maxEpochCount = 1_000_000 // bound for jailEpochs / evidenceMaxAgeEpochs
+
+// Validate rejects reward parameters that could make the incentive code pay
+// out more than a pool holds (a uint256 balance would wrap) or burn other
+// validators' bonds.
+func (c *RewardConfig) Validate() error {
+	for _, f := range []struct {
+		name string
+		v    uint64
+	}{
+		{"slashBps", c.SlashBps}, {"minParticipationBps", c.MinParticipationBps}, {"inactiveBps", c.InactiveBps},
+	} {
+		if f.v > 10000 {
+			return fmt.Errorf("%s %d > 10000", f.name, f.v)
+		}
+	}
+	if c.ProposerShareBps > 10000 || c.ProposerBonusBps > 10000 || c.ProposerShareBps+c.ProposerBonusBps > 10000 {
+		return fmt.Errorf("proposerShareBps + proposerBonusBps = %d + %d > 10000", c.ProposerShareBps, c.ProposerBonusBps)
+	}
+	if c.JailEpochs > maxEpochCount || c.EvidenceMaxAgeEpochs > maxEpochCount {
+		return fmt.Errorf("jailEpochs / evidenceMaxAgeEpochs must be <= %d", maxEpochCount)
+	}
+	if c.ValidatorBond.Sign() < 0 || c.EpochReward.Sign() < 0 {
+		return errors.New("validatorBond and epochReward must not be negative")
+	}
+	if c.ValidatorBond.Cmp(maxGenesisSupply) >= 0 {
+		return errors.New("validatorBond must be < 2^200 wei")
+	}
+	if c.EpochReward.Cmp(maxEpochReward) >= 0 {
+		return errors.New("epochReward must be < 2^128 wei")
 	}
 	return nil
 }
