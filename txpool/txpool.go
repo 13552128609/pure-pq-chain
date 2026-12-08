@@ -11,17 +11,22 @@ import (
 	"math/big"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/holiman/uint256"
 	"github.com/wanchain/pure-pq-chain/core"
 	"github.com/wanchain/pure-pq-chain/core/types"
 )
 
-const (
-	MaxPerAccount = 64
-	MaxTotal      = 8192
-	MaxNonceGap   = 64
+// Limits. Variables so tests can shrink them.
+var (
+	MaxPerAccount       = 64
+	MaxTotal            = 8192
+	MaxNonceGap         = 64
+	MaxBytes            = 64 << 20 // all pooled txs (a tx may be up to 256 KB: count alone allowed 2 GB)
+	MaxAccountBytes     = 4 << 20
+	MaxQueuedPerAccount = 16            // txs that cannot run yet (a nonce gap before them)
+	QueuedLifetime      = 3 * time.Hour // queued txs older than this are dropped
 )
 
 var (
@@ -40,6 +45,9 @@ type Pool struct {
 	mu       sync.Mutex
 	all      map[common.Hash]*types.Transaction
 	accounts map[common.Address]map[uint64]*types.Transaction
+	added    map[common.Hash]time.Time // admission time (queued-tx lifetime)
+	bytes    int                       // encoded size of all pooled txs
+	accBytes map[common.Address]int
 
 	subMu sync.Mutex
 	subs  []chan *types.Transaction
@@ -72,6 +80,8 @@ func New(chain *core.BlockChain) *Pool {
 		cfg:      chain.Config(),
 		all:      map[common.Hash]*types.Transaction{},
 		accounts: map[common.Address]map[uint64]*types.Transaction{},
+		added:    map[common.Hash]time.Time{},
+		accBytes: map[common.Address]int{},
 	}
 	ch := chain.SubscribeChainHead()
 	go func() {
@@ -96,60 +106,153 @@ func (p *Pool) Add(tx *types.Transaction) error {
 	if tx.Nonce() < stateNonce {
 		return core.ErrNonceTooLow
 	}
-	if tx.Nonce() > stateNonce+MaxNonceGap {
+	if tx.Nonce() > stateNonce+uint64(MaxNonceGap) {
 		return ErrNonceGap
 	}
-	cost, overflow := uint256.FromBig(tx.Cost())
-	if overflow || st.GetBalance(from).Cmp(cost) < 0 {
-		return core.ErrInsufficientFunds
-	}
+	balance := st.GetBalance(from).ToBig()
 
+	// Cheap admission checks first, so a rejected tx costs no signature check.
 	p.mu.Lock()
-	if _, ok := p.all[tx.Hash()]; ok {
-		p.mu.Unlock()
-		return ErrKnown
-	}
-	if old := p.accounts[from][tx.Nonce()]; old != nil {
-		// Replacement requires a >=10% higher gas price.
-		min := new(big.Int).Div(new(big.Int).Mul(old.GasPrice(), big.NewInt(110)), big.NewInt(100))
-		if tx.GasPrice().Cmp(min) < 0 {
-			p.mu.Unlock()
-			return ErrUnderpriced
-		}
-	} else {
-		if len(p.all) >= MaxTotal {
-			p.mu.Unlock()
-			return ErrPoolFull
-		}
-		if len(p.accounts[from]) >= MaxPerAccount {
-			p.mu.Unlock()
-			return ErrAccountCap
-		}
-	}
+	_, err = p.admitLocked(tx, from, stateNonce, balance)
 	p.mu.Unlock()
+	if err != nil {
+		return err
+	}
 
 	// Expensive part, outside the lock.
 	if _, err := tx.Verify(p.cfg.ChainID); err != nil {
 		return err
 	}
 
+	// The pool may have changed while we verified: decide again, under the
+	// same lock as the insertion.
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if _, ok := p.all[tx.Hash()]; ok {
-		return ErrKnown
+	evict, err := p.admitLocked(tx, from, stateNonce, balance)
+	if err != nil {
+		return err
+	}
+	for _, v := range evict {
+		p.removeLocked(v)
+	}
+	if old := p.accounts[from][tx.Nonce()]; old != nil {
+		p.removeLocked(old)
 	}
 	acc := p.accounts[from]
 	if acc == nil {
 		acc = map[uint64]*types.Transaction{}
 		p.accounts[from] = acc
 	}
-	if old := acc[tx.Nonce()]; old != nil {
-		delete(p.all, old.Hash())
-	}
 	acc[tx.Nonce()] = tx
 	p.all[tx.Hash()] = tx
+	p.added[tx.Hash()] = time.Now()
+	sz := int(tx.Size())
+	p.bytes += sz
+	p.accBytes[from] += sz
 	go p.notify(tx)
 	return nil
+}
+
+// admitLocked decides whether tx may enter the pool now. It returns the
+// transactions to evict to make room (cheaper ones from other accounts), or
+// an error. It changes nothing.
+func (p *Pool) admitLocked(tx *types.Transaction, from common.Address, stateNonce uint64, balance *big.Int) ([]*types.Transaction, error) {
+	if _, ok := p.all[tx.Hash()]; ok {
+		return nil, ErrKnown
+	}
+	acc := p.accounts[from]
+	old := acc[tx.Nonce()]
+	oldSize := 0
+	if old != nil {
+		// Replacement requires a >=10% higher gas price.
+		min := new(big.Int).Div(new(big.Int).Mul(old.GasPrice(), big.NewInt(110)), big.NewInt(100))
+		if tx.GasPrice().Cmp(min) < 0 {
+			return nil, ErrUnderpriced
+		}
+		oldSize = int(old.Size())
+	}
+	size := int(tx.Size())
+
+	// The account must be able to pay for everything it has pooled, not just
+	// for each tx on its own (otherwise one funded key fills the pool).
+	total := new(big.Int).Set(tx.Cost())
+	for _, t := range acc {
+		if t != old {
+			total.Add(total, t.Cost())
+		}
+	}
+	if total.Cmp(balance) > 0 {
+		return nil, core.ErrInsufficientFunds
+	}
+
+	if old == nil {
+		if len(acc) >= MaxPerAccount {
+			return nil, ErrAccountCap
+		}
+		// Txs that cannot run yet (a nonce gap before them) are limited
+		// separately: they never leave the pool by being mined.
+		end := stateNonce // first nonce not covered by a gap-free run
+		for acc[end] != nil {
+			end++
+		}
+		if tx.Nonce() > end {
+			queued := 0
+			for n := range acc {
+				if n > end {
+					queued++
+				}
+			}
+			if queued >= MaxQueuedPerAccount {
+				return nil, ErrAccountCap
+			}
+		}
+	}
+	if p.accBytes[from]-oldSize+size > MaxAccountBytes {
+		return nil, ErrAccountCap
+	}
+
+	// Pool-wide caps: make room by evicting the cheapest transactions of
+	// other accounts (always an account's highest nonce, so no gap is
+	// created), but only ones paying less than tx.
+	count, bytes := len(p.all), p.bytes-oldSize+size
+	if old == nil {
+		count++
+	}
+	var evict []*types.Transaction
+	taken := map[common.Address]int{} // evicted per account (from its top nonce down)
+	for count > MaxTotal || bytes > MaxBytes {
+		v := p.cheapestTailLocked(from, taken)
+		if v == nil || v.GasPrice().Cmp(tx.GasPrice()) >= 0 {
+			return nil, ErrPoolFull
+		}
+		evict = append(evict, v)
+		taken[v.From()]++
+		count--
+		bytes -= int(v.Size())
+	}
+	return evict, nil
+}
+
+// cheapestTailLocked returns the lowest-priced "tail" transaction (highest
+// remaining nonce of its account, skipping `taken` already chosen ones) of
+// any account other than except.
+func (p *Pool) cheapestTailLocked(except common.Address, taken map[common.Address]int) *types.Transaction {
+	var best *types.Transaction
+	for addr, acc := range p.accounts {
+		if addr == except || taken[addr] >= len(acc) {
+			continue
+		}
+		nonces := make([]uint64, 0, len(acc))
+		for n := range acc {
+			nonces = append(nonces, n)
+		}
+		sort.Slice(nonces, func(i, j int) bool { return nonces[i] > nonces[j] })
+		t := acc[nonces[taken[addr]]]
+		if best == nil || t.GasPrice().Cmp(best.GasPrice()) < 0 {
+			best = t
+		}
+	}
+	return best
 }
 
 // Get returns a pooled transaction.
@@ -232,7 +335,13 @@ func (p *Pool) removeLocked(tx *types.Transaction) {
 		return
 	}
 	delete(p.all, tx.Hash())
+	delete(p.added, tx.Hash())
 	from := tx.From()
+	sz := int(tx.Size())
+	p.bytes -= sz
+	if p.accBytes[from] -= sz; p.accBytes[from] <= 0 {
+		delete(p.accBytes, from)
+	}
 	if acc := p.accounts[from]; acc != nil {
 		if acc[tx.Nonce()] == tx {
 			delete(acc, tx.Nonce())
@@ -243,25 +352,31 @@ func (p *Pool) removeLocked(tx *types.Transaction) {
 	}
 }
 
-// Reset drops transactions made stale by the new head state.
+// Reset drops transactions made stale by the new head state, and queued
+// transactions (still behind a nonce gap) older than QueuedLifetime.
 func (p *Pool) Reset() {
 	st, err := p.chain.State()
 	if err != nil {
 		return
 	}
+	now := time.Now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	var drop []*types.Transaction
 	for addr, acc := range p.accounts {
 		n := st.GetNonce(addr)
+		end := n
+		for acc[end] != nil {
+			end++
+		}
 		for nonce, tx := range acc {
-			if nonce < n {
-				delete(acc, nonce)
-				delete(p.all, tx.Hash())
+			if nonce < n || (nonce > end && now.Sub(p.added[tx.Hash()]) > QueuedLifetime) {
+				drop = append(drop, tx)
 			}
 		}
-		if len(acc) == 0 {
-			delete(p.accounts, addr)
-		}
+	}
+	for _, tx := range drop {
+		p.removeLocked(tx)
 	}
 }
 
