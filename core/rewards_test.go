@@ -272,3 +272,74 @@ func sysTx(t *testing.T, bc *BlockChain, payer *pq.PrivateKey, nonce *uint64, to
 	*nonce++
 	return tx
 }
+
+// TestProposalEvidenceAndReporterReward: a validator that signs two
+// different proposals for one (height, round) is slashed like a vote
+// double-signer, and whoever submits the evidence receives
+// EvidenceRewardBps (default 10%) of the slashed amount.
+func TestProposalEvidenceAndReporterReward(t *testing.T) {
+	v := []*pq.PrivateKey{seedKey(t, pq.AlgSLHDSASHAKE128f, 1), seedKey(t, pq.AlgSLHDSASHAKE128f, 2),
+		seedKey(t, pq.AlgSLHDSASHAKE128f, 3), seedKey(t, pq.AlgSLHDSASHAKE128f, 4)}
+	payer := seedKey(t, pq.AlgSLHDSASHAKE128f, 9)
+	reporter := seedKey(t, pq.AlgSLHDSASHAKE128f, 10)
+	g := testGenesis(v[0], payer.Address(), reporter.Address())
+	g.EpochLength = 8
+	g.Validators = []Validator{genVal(v[0]), genVal(v[1]), genVal(v[2]), genVal(v[3])}
+	g.Rewards = &RewardParams{ValidatorBond: (*math.HexOrDecimal256)(ether(100))}
+	db, _ := OpenDatabase("")
+	bc, err := NewBlockChain(db, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &incEnv{t: t, bc: bc, v: v, payer: payer, sys: reporter}
+	e.block(v[0], v)
+	e.block(v[1], v)
+
+	prop := func(blockHash common.Hash) types.SignedProposal {
+		p := types.SignedProposal{Height: 2, Round: 0, BlockHash: blockHash, Proposer: v[1].Address()}
+		sig, _ := v[1].Sign(types.DomainProposal, p.SignBytes(bc.Config().ChainID))
+		p.Sig = sig
+		return p
+	}
+	// Same proposal twice (randomized signatures differ, content does not):
+	// not an offense.
+	same := types.DoubleProposalEvidence{A: prop(common.Hash{1}), B: prop(common.Hash{1})}
+	if b := e.block(v[2], v, sysTx(t, bc, e.sys, &e.sysN, types.EvidenceAddress, &same, nil)); len(b.Transactions()) != 1 {
+		t.Fatal("non-conflicting proposals accepted as evidence")
+	}
+	e.sysN--
+	// A forged signature is rejected.
+	forged := types.DoubleProposalEvidence{A: prop(common.Hash{1}), B: prop(common.Hash{2})}
+	forged.B.Sig = append([]byte{}, forged.B.Sig...)
+	forged.B.Sig[9] ^= 1
+	if b := e.block(v[2], v, sysTx(t, bc, e.sys, &e.sysN, types.EvidenceAddress, &forged, nil)); len(b.Transactions()) != 1 {
+		t.Fatal("evidence with a forged signature accepted")
+	}
+	e.sysN--
+
+	ev := types.DoubleProposalEvidence{A: prop(common.Hash{1}), B: prop(common.Hash{2})}
+	before := e.bal(reporter.Address())
+	burnedBefore := e.num(types.RewardsAddress, burnedKey())
+	evTx := sysTx(t, bc, e.sys, &e.sysN, types.EvidenceAddress, &ev, nil)
+	if b := e.block(v[3], v, evTx); len(b.Transactions()) != 2 {
+		t.Fatal("valid double-proposal evidence not included")
+	}
+	if got := e.num(types.BondAddress, bondKey(v[1].Address())); got.Cmp(ether(90)) != 0 {
+		t.Fatalf("bond after slash = %s, want 90", got)
+	}
+	fee := new(big.Int).Mul(gwei, big.NewInt(int64(evTx.Gas())))
+	gain := new(big.Int).Sub(e.bal(reporter.Address()), before)
+	if want := new(big.Int).Sub(ether(1), fee); gain.Cmp(want) != 0 { // 10% of the 10 PQC slash
+		t.Fatalf("reporter gained %s, want 1 PQC minus the %s fee", gain, fee)
+	}
+	if burned := new(big.Int).Sub(e.num(types.RewardsAddress, burnedKey()), burnedBefore); burned.Cmp(ether(9)) < 0 {
+		t.Fatalf("burned %s, want at least the remaining 9 PQC of the slash", burned)
+	}
+	if j := e.num(types.RewardsAddress, jailKey(v[1].Address())); j.Sign() == 0 {
+		t.Fatal("double proposer not jailed")
+	}
+	// The same offense is punished once.
+	if b := e.block(v[0], v, sysTx(t, bc, e.sys, &e.sysN, types.EvidenceAddress, &ev, nil)); len(b.Transactions()) != 1 {
+		t.Fatal("duplicate proposal evidence included")
+	}
+}

@@ -95,6 +95,31 @@ func ProposalSignBytes(chainID *big.Int, p *Proposal) []byte {
 	return b
 }
 
+// SignedProposal is a proposal without its block: everything the proposer's
+// signature covers (the block only through its hash). Double-proposal
+// evidence carries two of these, so it stays small.
+type SignedProposal struct {
+	Height    uint64
+	Round     uint64
+	HasPOL    bool
+	POLRound  uint64
+	BlockHash common.Hash
+	Proposer  common.Address
+	Sig       []byte
+}
+
+// Signed returns the signed part of p.
+func (p *Proposal) Signed() SignedProposal {
+	return SignedProposal{Height: p.Height, Round: p.Round, HasPOL: p.HasPOL, POLRound: p.POLRound,
+		BlockHash: p.Block.Hash(), Proposer: p.Proposer, Sig: p.Sig}
+}
+
+// SignBytes is the message the proposer signed (same as ProposalSignBytes).
+func (p *SignedProposal) SignBytes(chainID *big.Int) []byte {
+	b, _ := rlp.EncodeToBytes(&proposalSignBytes{chainID, p.Height, p.Round, p.HasPOL, p.POLRound, p.BlockHash})
+	return b
+}
+
 // CommitSig is one precommit signature inside a commit certificate,
 // identified by the signer's index in the validator set (saves 20 bytes each).
 type CommitSig struct {
@@ -205,4 +230,27 @@ var (
 // for the same (type, height, round).
 type DoubleSignEvidence struct {
 	A, B Vote
+}
+
+// DoubleProposalEvidence proves that one validator signed two different
+// proposals for the same (height, round). It is sent to EvidenceAddress like
+// DoubleSignEvidence; the two encodings differ in shape (a Vote has 6 fields,
+// a SignedProposal 7), so a payload decodes as exactly one of them.
+type DoubleProposalEvidence struct {
+	A, B SignedProposal
+}
+
+// DecodeEvidence decodes an evidence transaction payload into a
+// *DoubleSignEvidence or a *DoubleProposalEvidence.
+func DecodeEvidence(data []byte) (interface{}, error) {
+	v := new(DoubleSignEvidence)
+	errV := rlp.DecodeBytes(data, v)
+	if errV == nil {
+		return v, nil
+	}
+	p := new(DoubleProposalEvidence)
+	if err := rlp.DecodeBytes(data, p); err == nil {
+		return p, nil
+	}
+	return nil, errV
 }

@@ -95,7 +95,7 @@ func ApplyTransaction(ctx *BlockContext, db *state.StateDB, header *types.Header
 		return nil, err
 	}
 	var change *types.ValidatorChange
-	var evidence *types.DoubleSignEvidence
+	var evidence interface{} // *types.DoubleSignEvidence or *types.DoubleProposalEvidence
 	if to := tx.To(); to != nil && *to == types.ValidatorSysAddress {
 		change = new(types.ValidatorChange)
 		if err := rlp.DecodeBytes(tx.Data(), change); err != nil {
@@ -113,10 +113,11 @@ func ApplyTransaction(ctx *BlockContext, db *state.StateDB, header *types.Header
 			return nil, errors.New("validator removal must not carry value")
 		}
 	} else if to != nil && *to == types.EvidenceAddress {
-		evidence = new(types.DoubleSignEvidence)
-		if err := rlp.DecodeBytes(tx.Data(), evidence); err != nil {
+		ev, err := types.DecodeEvidence(tx.Data())
+		if err != nil {
 			return nil, fmt.Errorf("bad evidence payload: %w", err)
 		}
+		evidence = ev
 	}
 	if *cumGas+tx.Gas() > header.GasLimit {
 		return nil, ErrGasLimitReached
@@ -147,7 +148,7 @@ func ApplyTransaction(ctx *BlockContext, db *state.StateDB, header *types.Header
 	if change != nil || evidence != nil {
 		// System transaction: no EVM, fixed intrinsic cost.
 		if evidence != nil {
-			if err := applyEvidence(ctx, db, header, evidence); err != nil {
+			if err := applyEvidence(ctx, db, header, evidence, from); err != nil {
 				db.RevertToSnapshot(snap)
 				return nil, err
 			}

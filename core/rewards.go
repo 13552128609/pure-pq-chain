@@ -21,6 +21,7 @@ package core
 // commits to it and every node computes the same result.
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/holiman/uint256"
 	"github.com/wanchain/pure-pq-chain/core/types"
+	"github.com/wanchain/pure-pq-chain/crypto/pq"
 )
 
 func u64b(n uint64) []byte { return binary.BigEndian.AppendUint64(nil, n) }
@@ -232,8 +234,33 @@ func releaseBonds(ctx *BlockContext, db *state.StateDB) error {
 	return nil
 }
 
-// applyEvidence verifies double-sign evidence and slashes the offender.
-func applyEvidence(ctx *BlockContext, db *state.StateDB, h *types.Header, ev *types.DoubleSignEvidence) error {
+// applyEvidence verifies equivocation evidence (two conflicting votes, or two
+// conflicting proposals) and slashes the offender; submitter receives
+// EvidenceRewardBps of the slashed amount, the rest is burned.
+func applyEvidence(ctx *BlockContext, db *state.StateDB, h *types.Header, ev interface{}, submitter common.Address) error {
+	switch ev := ev.(type) {
+	case *types.DoubleSignEvidence:
+		return applyVoteEvidence(ctx, db, h, ev, submitter)
+	case *types.DoubleProposalEvidence:
+		return applyProposalEvidence(ctx, db, h, ev, submitter)
+	}
+	return errors.New("unknown evidence type")
+}
+
+// evidenceValset checks the age of evidence for height and returns the
+// validator set that signed at that height.
+func evidenceValset(ctx *BlockContext, h *types.Header, height uint64) (*ValidatorSet, error) {
+	if height >= h.Number {
+		return nil, errors.New("evidence is for a future height")
+	}
+	evEpoch := ctx.Cfg.EpochOf(height)
+	if ctx.Epoch-evEpoch > ctx.Cfg.Rewards.EvidenceMaxAgeEpochs {
+		return nil, errors.New("evidence too old")
+	}
+	return ctx.ValsetOfEpoch(evEpoch)
+}
+
+func applyVoteEvidence(ctx *BlockContext, db *state.StateDB, h *types.Header, ev *types.DoubleSignEvidence, submitter common.Address) error {
 	a, b := &ev.A, &ev.B
 	if a.Validator != b.Validator || a.Type != b.Type || a.Height != b.Height || a.Round != b.Round {
 		return errors.New("evidence votes are not for the same validator/type/height/round")
@@ -241,14 +268,7 @@ func applyEvidence(ctx *BlockContext, db *state.StateDB, h *types.Header, ev *ty
 	if a.BlockHash == b.BlockHash {
 		return errors.New("evidence votes are not conflicting")
 	}
-	if a.Height >= h.Number {
-		return errors.New("evidence is for a future height")
-	}
-	evEpoch := ctx.Cfg.EpochOf(a.Height)
-	if ctx.Epoch-evEpoch > ctx.Cfg.Rewards.EvidenceMaxAgeEpochs {
-		return errors.New("evidence too old")
-	}
-	vs, err := ctx.ValsetOfEpoch(evEpoch)
+	vs, err := evidenceValset(ctx, h, a.Height)
 	if err != nil {
 		return err
 	}
@@ -258,17 +278,56 @@ func applyEvidence(ctx *BlockContext, db *state.StateDB, h *types.Header, ev *ty
 	if err := vs.VerifyVote(ctx.Cfg.ChainID, b); err != nil {
 		return fmt.Errorf("evidence vote B: %w", err)
 	}
-	k := evidenceKey(a)
-	if db.GetState(types.EvidenceAddress, k) != (common.Hash{}) {
+	return slashOnce(ctx, db, evidenceKey(a), a.Validator, submitter)
+}
+
+func applyProposalEvidence(ctx *BlockContext, db *state.StateDB, h *types.Header, ev *types.DoubleProposalEvidence, submitter common.Address) error {
+	a, b := &ev.A, &ev.B
+	if a.Proposer != b.Proposer || a.Height != b.Height || a.Round != b.Round {
+		return errors.New("evidence proposals are not for the same proposer/height/round")
+	}
+	ma, mb := a.SignBytes(ctx.Cfg.ChainID), b.SignBytes(ctx.Cfg.ChainID)
+	if bytes.Equal(ma, mb) {
+		return errors.New("evidence proposals are not conflicting")
+	}
+	vs, err := evidenceValset(ctx, h, a.Height)
+	if err != nil {
+		return err
+	}
+	rec, ok := vs.Get(a.Proposer)
+	if !ok {
+		return errors.New("evidence proposer is not a validator of that epoch")
+	}
+	if !pq.Verify(rec.PublicKey(), types.DomainProposal, ma, a.Sig) {
+		return errors.New("evidence proposal A: invalid signature")
+	}
+	if !pq.Verify(rec.PublicKey(), types.DomainProposal, mb, b.Sig) {
+		return errors.New("evidence proposal B: invalid signature")
+	}
+	return slashOnce(ctx, db, proposalEvidenceKey(a), a.Proposer, submitter)
+}
+
+func proposalEvidenceKey(p *types.SignedProposal) common.Hash {
+	return slot("proposalEvidence", p.Proposer[:], u64b(p.Height), u64b(p.Round))
+}
+
+// slashOnce records key (each offense is punished once), burns SlashBps of
+// the offender's bond minus the submitter's EvidenceRewardBps share of it,
+// and jails the offender through epoch ctx.Epoch+JailEpochs.
+func slashOnce(ctx *BlockContext, db *state.StateDB, key common.Hash, offender, submitter common.Address) error {
+	if db.GetState(types.EvidenceAddress, key) != (common.Hash{}) {
 		return errors.New("evidence already processed")
 	}
-	db.SetState(types.EvidenceAddress, k, common.BigToHash(big.NewInt(1)))
-	bond := getNum(db, types.BondAddress, bondKey(a.Validator))
-	slash := bps(bond, ctx.Cfg.Rewards.SlashBps)
-	burn(db, types.BondAddress, slash)
-	setNum(db, types.BondAddress, bondKey(a.Validator), new(big.Int).Sub(bond, slash))
+	db.SetState(types.EvidenceAddress, key, common.BigToHash(big.NewInt(1)))
+	cfg := ctx.Cfg.Rewards
+	bond := getNum(db, types.BondAddress, bondKey(offender))
+	slash := bps(bond, cfg.SlashBps)
+	reward := bps(slash, cfg.EvidenceRewardBps)
+	move(db, types.BondAddress, submitter, reward)
+	burn(db, types.BondAddress, new(big.Int).Sub(slash, reward))
+	setNum(db, types.BondAddress, bondKey(offender), new(big.Int).Sub(bond, slash))
 	// Jailed through epoch ctx.Epoch+JailEpochs (stored +1 so 0 means "never").
-	setNum(db, types.RewardsAddress, jailKey(a.Validator), new(big.Int).SetUint64(ctx.Epoch+ctx.Cfg.Rewards.JailEpochs+1))
+	setNum(db, types.RewardsAddress, jailKey(offender), new(big.Int).SetUint64(ctx.Epoch+cfg.JailEpochs+1))
 	return nil
 }
 

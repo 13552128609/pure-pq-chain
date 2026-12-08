@@ -74,7 +74,8 @@ pqnode --mode pruned --history-blocks 200000 ...   # 或直接指定保留的区
 - 每块：提议者得到本块手续费的 10%，另加 5% × 区块头 `parentSigners` 位图中收录的签名比例（激励收录父块提交证书）
 - 每个 epoch 末：增发 `--epoch-reward` 进入池子；每个验证者最多得到池子的 1/n，按参与度折算；参与度 < 95% 或处于关押期拿不到，< 50% 标记为不活跃；未发出的部分销毁
 - 保证金 `--bond`（单位 PQC，默认 0）：genesis 验证者由 genesis 铸造进 `0x…fa03`，新增验证者随 valset 交易存入；被移除后，等到其最后在任 epoch 的双签证据有效期（`evidenceMaxAgeEpochs`，默认 2）结束时才退还（防止先退出再逃避罚没）；在生效前就被移除（同一 epoch 内加入又移除）的验证者没签过任何投票，在当前 epoch 末即退还
-- 双签罚没：任何人把两张冲突投票作为证据发往 `0x…fa05`，销毁保证金的 10% 并关押 1 个 epoch（不发奖励，仍在集合中）；证据 2 个 epoch 内有效，重复证据被拒绝
+- 双签罚没：任何人把同一验证者在同一 (类型, 高度, 轮次) 签的两张冲突投票，或在同一 (高度, 轮次) 签的两个不同提议（只含区块哈希，不含区块本身），作为证据发往 `0x…fa05`（`pqwallet evidence-submit`）：罚没保证金的 `slashBps`（默认 10%），其中 `evidenceRewardBps`（默认 10%）付给提交证据的账户，其余销毁；同一违规只处罚一次；证据须在违规所在 epoch 之后 `evidenceMaxAgeEpochs`（默认 2）个 epoch 内提交
+- 关押规则：证据被打包的 epoch 记为 E，验证者在 E 到 E + `jailEpochs`（默认 1）这几个 epoch 的结算中都拿不到 epoch 奖励（默认即 E 和 E+1 两次）；关押期间它**仍在验证者集合中**，照常提议和投票，出块时的手续费分成照付；要把它移出集合，仍需走验证者变更（法定数量的批准签名）
 - 以上比例都可在 genesis 的 `rewards` 中配置；`pqwallet init` / `pqwallet genesis` 支持 `--bond`、`--epoch-reward`、`--epoch`
 - 钱包与 RPC：`pqwallet validator-status`、`pqwallet evidence-submit`、`pq_getValidatorStatus`
 - 测试 `tests/11_m6_incentives.sh`：4 个真实验证者进程，保证金 100 → 双签后 90 并被关押

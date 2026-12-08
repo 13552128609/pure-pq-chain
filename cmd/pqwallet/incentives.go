@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/wanchain/pure-pq-chain/client"
@@ -72,8 +73,11 @@ func cmdValidatorStatus(args []string) error {
 	return nil
 }
 
-// cmdEvidenceSubmit submits double-sign evidence ({"a": vote, "b": vote} as
-// produced by a monitor or tests/tools/doublesign) as a system transaction.
+// cmdEvidenceSubmit submits equivocation evidence as a system transaction:
+// two conflicting votes ({"a": vote, "b": vote}, as produced by a monitor or
+// tests/tools/doublesign) or two conflicting proposals ({"a": signed
+// proposal, "b": signed proposal}, recognised by their "proposer" field).
+// The sender receives evidenceRewardBps of the slashed amount.
 func cmdEvidenceSubmit(args []string) error {
 	fs := flag.NewFlagSet("evidence-submit", flag.ExitOnError)
 	url := fs.String("rpc", "http://127.0.0.1:8545", "node RPC URL")
@@ -85,11 +89,34 @@ func cmdEvidenceSubmit(args []string) error {
 	if err != nil {
 		return err
 	}
-	var ev types.DoubleSignEvidence
-	if err := json.Unmarshal(data, &ev); err != nil {
+	var probe struct{ A map[string]json.RawMessage }
+	if err := json.Unmarshal(data, &probe); err != nil {
 		return err
 	}
-	payload, _ := rlp.EncodeToBytes(&ev)
+	isProposal := false
+	for k := range probe.A {
+		if strings.EqualFold(k, "proposer") {
+			isProposal = true
+		}
+	}
+	var payload []byte
+	var offender common.Address
+	var height, round uint64
+	if isProposal {
+		var ev types.DoubleProposalEvidence
+		if err := json.Unmarshal(data, &ev); err != nil {
+			return err
+		}
+		payload, _ = rlp.EncodeToBytes(&ev)
+		offender, height, round = ev.A.Proposer, ev.A.Height, ev.A.Round
+	} else {
+		var ev types.DoubleSignEvidence
+		if err := json.Unmarshal(data, &ev); err != nil {
+			return err
+		}
+		payload, _ = rlp.EncodeToBytes(&ev)
+		offender, height, round = ev.A.Validator, ev.A.Height, ev.A.Round
+	}
 	pw, err := password(*pwFile, false)
 	if err != nil {
 		return err
@@ -108,7 +135,7 @@ func cmdEvidenceSubmit(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("evidence tx %s against %s (height %d, round %d)\n", tx.Hash(), ev.A.Validator, ev.A.Height, ev.A.Round)
+	fmt.Printf("evidence tx %s against %s (height %d, round %d)\n", tx.Hash(), offender, height, round)
 	r, err := c.WaitReceipt(ctx, tx.Hash())
 	if err != nil {
 		return err

@@ -95,6 +95,7 @@ type RewardParams struct {
 	InactiveBps          *uint64               `json:"inactiveBps,omitempty"`          // below this the validator is flagged inactive (default 5000)
 	JailEpochs           *uint64               `json:"jailEpochs,omitempty"`           // epochs without rewards after a double-sign (default 1)
 	EvidenceMaxAgeEpochs *uint64               `json:"evidenceMaxAgeEpochs,omitempty"` // how old evidence may be (default 2)
+	EvidenceRewardBps    *uint64               `json:"evidenceRewardBps,omitempty"`    // submitter's share of a slash (default 1000 = 10%)
 }
 
 // Check validates the parameters with defaults applied (see RewardConfig.Validate).
@@ -106,13 +107,15 @@ func (p *RewardParams) Check() error {
 // RewardConfig is RewardParams with defaults applied.
 type RewardConfig struct {
 	ProposerShareBps, ProposerBonusBps, SlashBps, MinParticipationBps, InactiveBps uint64
+	EvidenceRewardBps                                                              uint64
 	JailEpochs, EvidenceMaxAgeEpochs                                               uint64
 	EpochReward, ValidatorBond                                                     *big.Int
 }
 
 func (p *RewardParams) resolve() RewardConfig {
 	c := RewardConfig{ProposerShareBps: 1000, ProposerBonusBps: 500, SlashBps: 1000, MinParticipationBps: 9500,
-		InactiveBps: 5000, JailEpochs: 1, EvidenceMaxAgeEpochs: 2, EpochReward: new(big.Int), ValidatorBond: new(big.Int)}
+		InactiveBps: 5000, JailEpochs: 1, EvidenceMaxAgeEpochs: 2, EvidenceRewardBps: 1000,
+		EpochReward: new(big.Int), ValidatorBond: new(big.Int)}
 	if p == nil {
 		return c
 	}
@@ -128,6 +131,7 @@ func (p *RewardParams) resolve() RewardConfig {
 	set(&c.InactiveBps, p.InactiveBps)
 	set(&c.JailEpochs, p.JailEpochs)
 	set(&c.EvidenceMaxAgeEpochs, p.EvidenceMaxAgeEpochs)
+	set(&c.EvidenceRewardBps, p.EvidenceRewardBps)
 	if p.EpochReward != nil {
 		c.EpochReward = new(big.Int).Set((*big.Int)(p.EpochReward))
 	}
@@ -242,6 +246,7 @@ func (c *RewardConfig) Validate() error {
 		v    uint64
 	}{
 		{"slashBps", c.SlashBps}, {"minParticipationBps", c.MinParticipationBps}, {"inactiveBps", c.InactiveBps},
+		{"evidenceRewardBps", c.EvidenceRewardBps},
 	} {
 		if f.v > 10000 {
 			return fmt.Errorf("%s %d > 10000", f.name, f.v)
