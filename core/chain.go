@@ -66,10 +66,14 @@ type BlockChain struct {
 	tdb     *triedb.Database
 	sdb     state.Database
 
-	mu        sync.RWMutex
-	head      *types.Block                // guarded by mu
-	headPtr   atomic.Pointer[types.Block] // same block, for lock-free readers
-	closed    bool                        // guarded by mu
+	mu      sync.RWMutex
+	head    *types.Block                // guarded by mu
+	headPtr atomic.Pointer[types.Block] // same block, for lock-free readers
+	closed  bool                        // guarded by mu
+
+	prepMu    sync.Mutex
+	prepared  map[common.Hash]*prepared // validated proposals' executions, by block hash
+	prepOrder []common.Hash
 	evmConfig *params.ChainConfig
 	retention uint64 // 0 = archive; otherwise keep bodies of the newest N blocks
 	// pruned is the highest block whose body/receipts/certificate were

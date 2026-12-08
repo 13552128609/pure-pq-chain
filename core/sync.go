@@ -160,20 +160,9 @@ func (bc *BlockChain) InsertSynced(t *SyncTarget, b *types.Block) error {
 		return errors.New("block too large")
 	}
 	bc.preverifyTxs(b) // authenticated: committed by 2/3 of the validators
-	bc.mu.Lock()
-	defer bc.mu.Unlock()
-	if bc.closed {
-		return ErrChainClosed
-	}
-	if bc.knownLocked(b) {
-		return ErrKnownBlock
-	}
-	if b.Number() != bc.head.Number()+1 || b.ParentHash() != bc.head.Hash() {
-		return fmt.Errorf("block %d does not extend the head %d", b.Number(), bc.head.Number())
-	}
 	var cert *types.CommitCert
 	if b.Number() == t.To() {
 		cert = t.cert
 	}
-	return bc.insertLocked(b, cert)
+	return bc.insertPrepared(b, cert)
 }

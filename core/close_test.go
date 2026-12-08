@@ -150,3 +150,65 @@ func TestNoTxVerificationBeforeCertificate(t *testing.T) {
 		t.Fatalf("valid block: %d signatures pre-verified, want %d", verified, len(txs))
 	}
 }
+
+// A block executes without the chain lock held: readers that take the lock
+// (validator set lookups, block building, eth_call) are not blocked while a
+// block's transactions run. And committing a block the engine already
+// validated does not execute it a second time.
+func TestExecutionOutsideLockAndReuse(t *testing.T) {
+	val := seedKey(t, pq.AlgSLHDSASHAKE128f, 1)
+	alice := seedKey(t, pq.AlgSLHDSASHAKE128f, 2)
+	db, _ := OpenDatabase("")
+	bc, _ := NewBlockChain(db, testGenesis(val, alice.Address()))
+	txs := []*types.Transaction{transfer(t, alice, 0, common.Address{9}, big.NewInt(1))}
+	res, err := bc.BuildBlock(bc.CurrentBlock().Time()+1, txs, val)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := certify(t, bc, res.Block, val)
+
+	// 1. Readers proceed while the block executes.
+	inside, release := make(chan struct{}), make(chan struct{})
+	executeHook = func() { close(inside); <-release }
+	done := make(chan error, 1)
+	go func() { done <- bc.InsertBlock(res.Block, cert) }()
+	<-inside
+	read := make(chan struct{})
+	go func() {
+		bc.ValidatorSetAt(1)
+		bc.PendingValidatorChanges()
+		bc.Call(CallMsg{To: &common.Address{9}}, nil)
+		close(read)
+	}()
+	select {
+	case <-read:
+	case <-time.After(2 * time.Second):
+		t.Fatal("readers blocked while a block executes")
+	}
+	executeHook = nil
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Validate, then commit: one execution in total.
+	res2, err := bc.BuildBlock(bc.CurrentBlock().Time()+1, nil, val)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := 0
+	executeHook = func() { runs++ }
+	defer func() { executeHook = nil }()
+	if err := bc.ValidateProposal(res2.Block); err != nil {
+		t.Fatal(err)
+	}
+	if err := bc.InsertBlock(res2.Block, certify(t, bc, res2.Block, val)); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 1 {
+		t.Fatalf("block executed %d times, want 1 (validation reused at commit)", runs)
+	}
+	if bc.CurrentBlock().Hash() != res2.Block.Hash() {
+		t.Fatal("head not advanced")
+	}
+}

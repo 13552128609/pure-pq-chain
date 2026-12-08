@@ -219,7 +219,13 @@ func (bc *BlockChain) verifyHeader(b *types.Block, parent *types.Block, vs *Vali
 }
 
 // execute runs b on the parent state and checks all post-state commitments.
+// executeHook, if set (tests), runs at the start of every block execution.
+var executeHook func()
+
 func (bc *BlockChain) execute(b *types.Block, parent *types.Block, ctx *BlockContext) (*state.StateDB, types.Receipts, error) {
+	if executeHook != nil {
+		executeHook()
+	}
 	sdb, err := bc.StateAt(parent.StateRoot())
 	if err != nil {
 		return nil, nil, err
@@ -245,22 +251,129 @@ func (bc *BlockChain) execute(b *types.Block, parent *types.Block, ctx *BlockCon
 // seal, transactions, state root) without writing anything. Validators run
 // it before prevoting.
 func (bc *BlockChain) ValidateProposal(b *types.Block) error {
-	bc.preverifyTxs(b)
-	bc.mu.RLock()
-	defer bc.mu.RUnlock()
-	parent := bc.head
-	ctx, err := bc.blockContext(parent.Number() + 1)
-	if err != nil {
-		return err
-	}
-	if err := bc.verifyHeader(b, parent, ctx.Valset, true); err != nil {
-		return err
-	}
 	if b.Time() > uint64(time.Now().Unix())+MaxFutureDrift {
 		return fmt.Errorf("block time %d too far in the future", b.Time())
 	}
-	_, _, err = bc.execute(b, parent, ctx)
-	return err
+	bc.preverifyTxs(b)
+	p, err := bc.prepare(b, true)
+	if err != nil {
+		return err
+	}
+	bc.rememberPrepared(b.Hash(), p) // the commit of this block reuses it
+	return nil
+}
+
+// ------------------------------------------------- execution outside the lock
+//
+// A block is executed against a snapshot of the head WITHOUT holding the
+// chain lock (prepare); only writing the result takes the write lock
+// (commitLocked), after checking that the head is still the block's parent.
+// RPC reads, block building and proposal validation therefore never wait for
+// a block's EVM execution, and a sync run releases the lock between blocks.
+
+// prepared is a block executed on top of parent, ready to be committed.
+type prepared struct {
+	parent   *types.Block
+	ctx      *BlockContext
+	sdb      *state.StateDB
+	receipts types.Receipts
+}
+
+// prepare checks b's header against the current head and executes it.
+func (bc *BlockChain) prepare(b *types.Block, requireSeal bool) (*prepared, error) {
+	bc.mu.RLock()
+	if bc.closed {
+		bc.mu.RUnlock()
+		return nil, ErrChainClosed
+	}
+	parent := bc.head
+	known := bc.knownLocked(b)
+	ctx, err := bc.blockContext(parent.Number() + 1)
+	bc.mu.RUnlock()
+	if known {
+		return nil, ErrKnownBlock
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := bc.verifyHeader(b, parent, ctx.Valset, requireSeal); err != nil {
+		return nil, err
+	}
+	sdb, receipts, err := bc.execute(b, parent, ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &prepared{parent: parent, ctx: ctx, sdb: sdb, receipts: receipts}, nil
+}
+
+// maxPrepared bounds the executed-but-uncommitted proposals kept for reuse.
+const maxPrepared = 8
+
+// rememberPrepared keeps the execution of a validated proposal so that
+// committing the block does not execute it again.
+func (bc *BlockChain) rememberPrepared(h common.Hash, p *prepared) {
+	bc.prepMu.Lock()
+	defer bc.prepMu.Unlock()
+	if bc.prepared == nil {
+		bc.prepared = map[common.Hash]*prepared{}
+	}
+	if _, ok := bc.prepared[h]; !ok {
+		bc.prepOrder = append(bc.prepOrder, h)
+	}
+	bc.prepared[h] = p
+	for len(bc.prepOrder) > maxPrepared {
+		delete(bc.prepared, bc.prepOrder[0])
+		bc.prepOrder = bc.prepOrder[1:]
+	}
+}
+
+// takePrepared returns (and forgets) the kept execution of block h, if it
+// was made on top of parent.
+func (bc *BlockChain) takePrepared(h common.Hash, parent *types.Block) *prepared {
+	bc.prepMu.Lock()
+	defer bc.prepMu.Unlock()
+	p := bc.prepared[h]
+	if p == nil {
+		return nil
+	}
+	delete(bc.prepared, h)
+	for i, x := range bc.prepOrder {
+		if x == h {
+			bc.prepOrder = append(bc.prepOrder[:i], bc.prepOrder[i+1:]...)
+			break
+		}
+	}
+	if p.parent != parent {
+		return nil
+	}
+	return p
+}
+
+// errHeadMoved: the head changed while a block was being executed; the
+// caller re-checks and retries.
+var errHeadMoved = errors.New("head moved during execution")
+
+// insertPrepared executes b (or reuses its validated execution) outside the
+// lock and commits it. It retries if another insertion moved the head in
+// between; a block that became known meanwhile returns ErrKnownBlock.
+func (bc *BlockChain) insertPrepared(b *types.Block, cert *types.CommitCert) error {
+	for attempt := 0; attempt < 3; attempt++ {
+		head := bc.CurrentBlock()
+		p := bc.takePrepared(b.Hash(), head)
+		if p == nil {
+			var err error
+			if p, err = bc.prepare(b, false); err != nil {
+				return err
+			}
+		}
+		bc.mu.Lock()
+		err := bc.commitLocked(b, cert, p)
+		bc.mu.Unlock()
+		if !errors.Is(err, errHeadMoved) {
+			return err
+		}
+	}
+	return errHeadMoved
 }
 
 // ---------------------------------------------------------------- insertion
@@ -391,23 +504,13 @@ func (bc *BlockChain) preverifyTxs(blocks ...*types.Block) {
 // lock; then the write lock is taken and the head re-checked.
 func (bc *BlockChain) InsertBlock(b *types.Block, cert *types.CommitCert) error {
 	bc.mu.RLock()
-	head, err := bc.checkBlockLocked(b, cert)
+	_, err := bc.checkBlockLocked(b, cert)
 	bc.mu.RUnlock()
 	if err != nil {
 		return err
 	}
 	bc.preverifyTxs(b)
-	bc.mu.Lock()
-	defer bc.mu.Unlock()
-	if bc.closed {
-		return ErrChainClosed
-	}
-	if bc.head != head { // the head moved meanwhile: decide again
-		if _, err := bc.checkBlockLocked(b, cert); err != nil {
-			return err
-		}
-	}
-	return bc.insertLocked(b, cert)
+	return bc.insertPrepared(b, cert)
 }
 
 // checkBlockLocked runs InsertBlock's checks short of executing b and
@@ -441,7 +544,6 @@ func (bc *BlockChain) checkBlockLocked(b *types.Block, cert *types.CommitCert) (
 // transaction signature.
 func (bc *BlockChain) InsertChain(run []types.BlockAndCert) (int, error) {
 	bc.mu.RLock()
-	head := bc.head
 	todo, certs, err := bc.checkRunLocked(run)
 	bc.mu.RUnlock()
 	if err != nil || len(todo) == 0 {
@@ -452,18 +554,10 @@ func (bc *BlockChain) InsertChain(run []types.BlockAndCert) (int, error) {
 		blocks[i] = x.Block
 	}
 	bc.preverifyTxs(blocks...)
-	bc.mu.Lock()
-	defer bc.mu.Unlock()
-	if bc.closed {
-		return 0, ErrChainClosed
-	}
-	if bc.head != head { // the head moved meanwhile: decide again
-		if todo, certs, err = bc.checkRunLocked(run); err != nil || len(todo) == 0 {
-			return 0, err
-		}
-	}
+	// One block at a time, each executed outside the lock: the write lock is
+	// held only while a block's result is written, never for a whole run.
 	for i, x := range todo {
-		if err := bc.insertLocked(x.Block, certs[i]); err != nil {
+		if err := bc.insertPrepared(x.Block, certs[i]); err != nil && !errors.Is(err, ErrKnownBlock) {
 			return i, err
 		}
 	}
@@ -537,21 +631,21 @@ func (bc *BlockChain) knownLocked(b *types.Block) bool {
 	return known != nil && known.Hash() == b.Hash()
 }
 
-// insertLocked executes and writes b. cert may be nil only when b is
-// authenticated by a later certificate (InsertChain).
-func (bc *BlockChain) insertLocked(b *types.Block, cert *types.CommitCert) error {
-	parent := bc.head
-	ctx, err := bc.blockContext(parent.Number() + 1)
-	if err != nil {
-		return err
+// commitLocked writes a block executed by prepare and makes it the head.
+// cert may be nil only when b is authenticated by a later certificate
+// (InsertChain, InsertSynced). The caller holds the write lock; errHeadMoved
+// means p was executed on a head that is no longer current.
+func (bc *BlockChain) commitLocked(b *types.Block, cert *types.CommitCert, p *prepared) error {
+	if bc.closed {
+		return ErrChainClosed
 	}
-	if err := bc.verifyHeader(b, parent, ctx.Valset, false); err != nil {
-		return err
+	if bc.knownLocked(b) {
+		return ErrKnownBlock
 	}
-	sdb, receipts, err := bc.execute(b, parent, ctx)
-	if err != nil {
-		return err
+	if bc.head != p.parent {
+		return errHeadMoved
 	}
+	ctx, sdb, receipts := p.ctx, p.sdb, p.receipts
 	root, err := sdb.Commit(Rules, b.Number())
 	if err != nil {
 		return err
