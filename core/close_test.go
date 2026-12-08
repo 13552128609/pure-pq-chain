@@ -212,3 +212,81 @@ func TestExecutionOutsideLockAndReuse(t *testing.T) {
 		t.Fatal("head not advanced")
 	}
 }
+
+// A proposal is checked (header, seal) before its transactions' signatures;
+// and when signatures are checked, the first invalid one stops the rest.
+// A Byzantine proposer must not make every validator verify ~500 garbage
+// signatures.
+func TestProposalChecksBeforeSignatures(t *testing.T) {
+	val := seedKey(t, pq.AlgSLHDSASHAKE128f, 1)
+	alice := seedKey(t, pq.AlgSLHDSASHAKE128s, 2)
+	db, _ := OpenDatabase("")
+	bc, _ := NewBlockChain(db, testGenesis(val, alice.Address()))
+	var verified int
+	preverifyHook = func(n int) { verified += n }
+	defer func() { preverifyHook = nil }()
+
+	// Garbage-signed transactions (right sizes, wrong signatures).
+	good := transfer(t, alice, 0, common.Address{9}, big.NewInt(1))
+	pub := alice.Public()
+	var junk []*types.Transaction
+	for i := 0; i < 64; i++ {
+		junk = append(junk, types.NewTx(types.TxData{ChainID: bc.Config().ChainID, Nonce: uint64(i), GasPrice: gwei,
+			Gas: good.Gas(), To: &common.Address{9}, Value: big.NewInt(1), Alg: uint8(pub.Alg), PubKey: pub.Bytes,
+			Sig: make([]byte, len(good.Signature()))}))
+	}
+	res, err := bc.BuildBlock(bc.CurrentBlock().Time()+1, nil, val)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := types.SealBlock(types.NewBlock(res.Block.Header(), junk), val) // valid header + seal
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1. Invalid seal: rejected before any transaction signature.
+	badSeal := sealed.WithSeal(types.Seal{Alg: sealed.Seal().Alg, PubKey: sealed.Seal().PubKey, Sig: make([]byte, len(sealed.Seal().Sig))})
+	if err := bc.ValidateProposal(badSeal); err == nil {
+		t.Fatal("bad seal accepted")
+	}
+	if verified != 0 {
+		t.Fatalf("%d signatures checked for a proposal with an invalid seal", verified)
+	}
+	// 2. Valid seal, garbage transactions: stops at the first bad signature.
+	if err := bc.ValidateProposal(sealed); err == nil {
+		t.Fatal("garbage transactions accepted")
+	}
+	if verified == 0 || verified >= len(junk) {
+		t.Fatalf("checked %d of %d garbage signatures, want the first few only", verified, len(junk))
+	}
+}
+
+// Close waits for a block being executed outside the chain lock instead of
+// closing the database under it.
+func TestCloseWaitsForExecution(t *testing.T) {
+	val := seedKey(t, pq.AlgSLHDSASHAKE128f, 1)
+	db, _ := OpenDatabase("")
+	bc, _ := NewBlockChain(db, testGenesis(val))
+	res, err := bc.BuildBlock(bc.CurrentBlock().Time()+1, nil, val)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := certify(t, bc, res.Block, val)
+	inside, release := make(chan struct{}), make(chan struct{})
+	executeHook = func() { close(inside); <-release }
+	defer func() { executeHook = nil }()
+	inserted := make(chan error, 1)
+	go func() { inserted <- bc.InsertBlock(res.Block, cert) }()
+	<-inside
+	closed := make(chan struct{})
+	go func() { bc.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while a block was executing")
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	<-closed
+	if err := <-inserted; err != nil && !errors.Is(err, ErrChainClosed) {
+		t.Fatalf("insert: %v", err)
+	}
+}

@@ -70,6 +70,11 @@ type BlockChain struct {
 	head    *types.Block                // guarded by mu
 	headPtr atomic.Pointer[types.Block] // same block, for lock-free readers
 	closed  bool                        // guarded by mu
+	// life is held for reading by work that uses the databases outside mu
+	// (block execution in prepare, block building, eth_call); Close takes it
+	// for writing, so it waits for that work instead of closing under it.
+	// Lock order: life before mu.
+	life sync.RWMutex
 
 	prepMu    sync.Mutex
 	prepared  map[common.Hash]*prepared // validated proposals' executions, by block hash
@@ -195,6 +200,8 @@ var ErrChainClosed = errors.New("blockchain is closed")
 // database. Later insertions fail with ErrChainClosed instead of writing to
 // a closed store.
 func (bc *BlockChain) Close() error {
+	bc.life.Lock() // waits for blocks being executed outside bc.mu
+	defer bc.life.Unlock()
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
 	if bc.closed {

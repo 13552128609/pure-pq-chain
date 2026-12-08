@@ -40,6 +40,11 @@ type CallResult struct {
 // Call simulates msg on top of block b's state without changing anything.
 // Gas is free (price 0) so the caller needs no balance for fees.
 func (bc *BlockChain) Call(msg CallMsg, b *types.Block) (*CallResult, error) {
+	bc.life.RLock() // Close waits for us (we execute outside bc.mu)
+	defer bc.life.RUnlock()
+	if bc.closed {
+		return nil, ErrChainClosed
+	}
 	if b == nil {
 		b = bc.CurrentBlock()
 	}

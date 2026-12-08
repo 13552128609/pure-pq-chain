@@ -18,6 +18,11 @@ type BuildResult struct {
 // the head, skipping invalid ones, and returns a block sealed by key. Which
 // validator may propose in which round is decided by the consensus engine.
 func (bc *BlockChain) BuildBlock(timestamp uint64, txs []*types.Transaction, key *pq.PrivateKey) (*BuildResult, error) {
+	bc.life.RLock() // Close waits for us (we execute outside bc.mu)
+	defer bc.life.RUnlock()
+	if bc.closed {
+		return nil, ErrChainClosed
+	}
 	bc.mu.RLock()
 	parent := bc.head
 	ctx, err := bc.blockContext(parent.Number() + 1)

@@ -801,6 +801,11 @@ func (s *Server) onBlocks(p *Peer, run []types.BlockAndCert) error {
 		case errors.Is(err, core.ErrKnownBlock):
 		case errors.Is(err, core.ErrChainClosed):
 			return nil
+		case errors.Is(err, core.ErrHeadMoved):
+			// Other imports kept moving the head: nothing wrong with the
+			// body or the peer. Ask again from the new head.
+			s.continueLocked()
+			return nil
 		default:
 			s.banSyncLocked(p, "bad body: "+err.Error())
 			return errProtocol

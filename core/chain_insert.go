@@ -254,8 +254,11 @@ func (bc *BlockChain) ValidateProposal(b *types.Block) error {
 	if b.Time() > uint64(time.Now().Unix())+MaxFutureDrift {
 		return fmt.Errorf("block time %d too far in the future", b.Time())
 	}
-	bc.preverifyTxs(b)
-	p, err := bc.prepare(b, true)
+	// Header, seal, parent certificate and late-signature proofs are checked
+	// before any transaction signature (prepare's verifyHeader): a Byzantine
+	// proposer must not get every validator to verify ~500 garbage
+	// signatures for a proposal whose seal is invalid anyway.
+	p, err := bc.prepare(b, true, true)
 	if err != nil {
 		return err
 	}
@@ -279,8 +282,13 @@ type prepared struct {
 	receipts types.Receipts
 }
 
-// prepare checks b's header against the current head and executes it.
-func (bc *BlockChain) prepare(b *types.Block, requireSeal bool) (*prepared, error) {
+// prepare checks b's header against the current head and executes it. With
+// preverify, the transactions' signatures are checked in parallel after the
+// header (and, for a proposal, the seal) passed. It holds bc.life for
+// reading, so Close waits for it instead of closing the database under it.
+func (bc *BlockChain) prepare(b *types.Block, requireSeal, preverify bool) (*prepared, error) {
+	bc.life.RLock()
+	defer bc.life.RUnlock()
 	bc.mu.RLock()
 	if bc.closed {
 		bc.mu.RUnlock()
@@ -298,6 +306,9 @@ func (bc *BlockChain) prepare(b *types.Block, requireSeal bool) (*prepared, erro
 	}
 	if err := bc.verifyHeader(b, parent, ctx.Valset, requireSeal); err != nil {
 		return nil, err
+	}
+	if preverify && !bc.preverifyTxs(b) {
+		return nil, types.ErrInvalidSig
 	}
 	sdb, receipts, err := bc.execute(b, parent, ctx)
 	if err != nil {
@@ -349,9 +360,11 @@ func (bc *BlockChain) takePrepared(h common.Hash, parent *types.Block) *prepared
 	return p
 }
 
-// errHeadMoved: the head changed while a block was being executed; the
-// caller re-checks and retries.
-var errHeadMoved = errors.New("head moved during execution")
+// ErrHeadMoved: the head changed while a block was being executed (another
+// path imported blocks meanwhile) and retrying did not settle it. It says
+// nothing about the block itself: callers retry later and must not blame
+// the peer that sent it.
+var ErrHeadMoved = errors.New("head moved during execution")
 
 // insertPrepared executes b (or reuses its validated execution) outside the
 // lock and commits it. It retries if another insertion moved the head in
@@ -362,18 +375,18 @@ func (bc *BlockChain) insertPrepared(b *types.Block, cert *types.CommitCert) err
 		p := bc.takePrepared(b.Hash(), head)
 		if p == nil {
 			var err error
-			if p, err = bc.prepare(b, false); err != nil {
+			if p, err = bc.prepare(b, false, false); err != nil {
 				return err
 			}
 		}
 		bc.mu.Lock()
 		err := bc.commitLocked(b, cert, p)
 		bc.mu.Unlock()
-		if !errors.Is(err, errHeadMoved) {
+		if !errors.Is(err, ErrHeadMoved) {
 			return err
 		}
 	}
-	return errHeadMoved
+	return ErrHeadMoved
 }
 
 // ---------------------------------------------------------------- insertion
@@ -464,34 +477,41 @@ func (bc *BlockChain) verifyLateSigners(b *types.Block, requireSeal bool) error 
 // preverifyHook, if set (tests), is told how many signatures preverifyTxs checks.
 var preverifyHook func(n int)
 
-func (bc *BlockChain) preverifyTxs(blocks ...*types.Block) {
+func (bc *BlockChain) preverifyTxs(blocks ...*types.Block) bool {
 	var txs []*types.Transaction
 	for _, b := range blocks {
 		txs = append(txs, b.Transactions()...)
 	}
 	if len(txs) == 0 {
-		return
-	}
-	if preverifyHook != nil {
-		preverifyHook(len(txs))
+		return true
 	}
 	workers := min(runtime.NumCPU(), len(txs))
-	var next atomic.Int64
+	var next, done atomic.Int64
+	var failed atomic.Bool
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for {
+			// Stop at the first invalid signature: the block is rejected
+			// anyway, so checking the rest would only burn CPU.
+			for !failed.Load() {
 				i := int(next.Add(1) - 1)
 				if i >= len(txs) {
 					return
 				}
-				txs[i].Verify(bc.cfg.ChainID)
+				done.Add(1)
+				if _, err := txs[i].Verify(bc.cfg.ChainID); err != nil {
+					failed.Store(true)
+				}
 			}
 		}()
 	}
 	wg.Wait()
+	if preverifyHook != nil {
+		preverifyHook(int(done.Load()))
+	}
+	return !failed.Load()
 }
 
 // InsertBlock validates b together with its commit certificate and makes
@@ -633,7 +653,7 @@ func (bc *BlockChain) knownLocked(b *types.Block) bool {
 
 // commitLocked writes a block executed by prepare and makes it the head.
 // cert may be nil only when b is authenticated by a later certificate
-// (InsertChain, InsertSynced). The caller holds the write lock; errHeadMoved
+// (InsertChain, InsertSynced). The caller holds the write lock; ErrHeadMoved
 // means p was executed on a head that is no longer current.
 func (bc *BlockChain) commitLocked(b *types.Block, cert *types.CommitCert, p *prepared) error {
 	if bc.closed {
@@ -643,7 +663,7 @@ func (bc *BlockChain) commitLocked(b *types.Block, cert *types.CommitCert, p *pr
 		return ErrKnownBlock
 	}
 	if bc.head != p.parent {
-		return errHeadMoved
+		return ErrHeadMoved
 	}
 	ctx, sdb, receipts := p.ctx, p.sdb, p.receipts
 	root, err := sdb.Commit(Rules, b.Number())
