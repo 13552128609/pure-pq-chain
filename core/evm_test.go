@@ -154,6 +154,53 @@ func TestERC20AndFactory(t *testing.T) {
 	}
 }
 
+// TestPrecompileSet pins the exact precompile set: no precompile whose
+// security rests on discrete logs or pairings may be reachable.
+func TestPrecompileSet(t *testing.T) {
+	want := map[common.Address]bool{SLHDSAVerifyAddress: true}
+	for _, b := range []byte{0x02, 0x03, 0x04, 0x05, 0x09} {
+		want[common.BytesToAddress([]byte{b})] = true
+	}
+	got := Precompiles()
+	if len(got) != len(want) {
+		t.Fatalf("%d precompiles, want %d", len(got), len(want))
+	}
+	for a := range got {
+		if !want[a] {
+			t.Fatalf("unexpected precompile %s", a)
+		}
+	}
+
+	e := newEVMEnv(t)
+	call := func(addr byte, input []byte) []byte {
+		to := common.BytesToAddress([]byte{addr})
+		res, err := e.bc.Call(CallMsg{To: &to, Data: input}, nil)
+		if err != nil || res.Err != nil {
+			t.Fatalf("call 0x%02x: %v %v", addr, err, res)
+		}
+		return res.Return
+	}
+	// Removed: inputs that the real precompiles accept now return nothing.
+	for _, c := range []struct {
+		addr  byte
+		input []byte
+	}{
+		{0x01, make([]byte, 128)}, // ecrecover
+		{0x06, make([]byte, 128)}, // bn256Add(O, O) = O
+		{0x07, make([]byte, 96)},  // bn256ScalarMul(O, 0) = O
+		{0x08, nil},               // empty pairing = true
+		{0x0a, make([]byte, 192)}, // KZG point evaluation
+	} {
+		if out := call(c.addr, c.input); len(out) != 0 {
+			t.Fatalf("precompile 0x%02x still active: returned %x", c.addr, out)
+		}
+	}
+	// Kept: sha256 still works.
+	if out := call(0x02, []byte("abc")); len(out) != 32 {
+		t.Fatalf("sha256 returned %d bytes", len(out))
+	}
+}
+
 func TestSLHDSAPrecompileAndNoEcrecover(t *testing.T) {
 	alice := seedKey(t, pq.AlgSLHDSASHAKE128f, 2)
 	e := newEVMEnv(t, alice)

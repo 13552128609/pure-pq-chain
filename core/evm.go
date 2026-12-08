@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -81,15 +82,36 @@ func (slhdsaVerify) Run(input []byte) ([]byte, error) {
 	return out, nil
 }
 
-// Precompiles returns the active precompile set: Cancun's set WITHOUT
-// ecrecover (0x01, secp256k1 is quantum-broken; calls to it now return
-// empty data so Solidity's ecrecover yields address(0)), plus SLH-DSA verify.
+// allowedPrecompiles are the Cancun precompiles kept: plain functions whose
+// result does not depend on a hardness assumption. Left out on purpose,
+// because what they verify is broken by a quantum computer (Shor):
+//
+//	0x01 ecrecover            secp256k1 ECDSA
+//	0x06-0x08 bn256 add/mul/pairing   discrete log / pairings (Groth16, PLONK, BLS)
+//	0x0a KZG point evaluation         pairings, trusted setup
+//
+// Calls to a removed address run as calls to an empty account: success,
+// empty return data (Solidity's ecrecover yields address(0)).
+var allowedPrecompiles = []byte{
+	0x02, // sha256
+	0x03, // ripemd160
+	0x04, // identity
+	0x05, // modexp (a function; RSA checks built on it are not PQ-safe)
+	0x09, // blake2f
+}
+
+// Precompiles returns the active precompile set: the allowlist above plus
+// SLH-DSA verify.
 func Precompiles() vm.PrecompiledContracts {
 	out := vm.PrecompiledContracts{}
-	for a, c := range vm.PrecompiledContractsCancun {
+	for _, b := range allowedPrecompiles {
+		a := common.BytesToAddress([]byte{b})
+		c, ok := vm.PrecompiledContractsCancun[a]
+		if !ok {
+			panic(fmt.Sprintf("precompile %s missing from go-ethereum's Cancun set", a))
+		}
 		out[a] = c
 	}
-	delete(out, common.BytesToAddress([]byte{0x01}))
 	out[SLHDSAVerifyAddress] = slhdsaVerify{}
 	return out
 }

@@ -97,7 +97,7 @@ await (await token.transfer(to, ethers.parseEther("1"))).wait();
 
 ## M4 已完成：EVM、Solidity、ERC-20
 - 交易执行改为 go-ethereum 的状态转换（Cancun 规则），每笔交易额外收 3000 gas 的 SLH-DSA 验签附加费；无 base fee，手续费全部归提议者（M6 起改为进入手续费池，见上文 M6）；EVM 回滚的交易照常上链（status 0）并扣 gas
-- 预编译：**移除 ecrecover（0x01）**，调用它返回 `address(0)`；新增 **SLH-DSA 验签预编译 `0x…0901`**（输入 `alg ‖ 32 字节消息 ‖ 公钥 ‖ 签名`，域 `PQCHAIN/EVM/v1`；128s 40k gas、128f 100k gas）
+- 预编译：**移除 ecrecover（0x01）**，调用它返回 `address(0)`；同样移除依赖离散对数 / 配对、会被量子计算机攻破的 bn256（0x06–0x08）和 KZG（0x0a），调用这些地址按空账户处理、返回空数据；保留 sha256、ripemd160、identity、modexp、blake2f（注意：用 modexp 实现的 RSA 验签同样不抗量子）；新增 **SLH-DSA 验签预编译 `0x…0901`**（输入 `alg ‖ 32 字节消息 ‖ 公钥 ‖ 签名`，域 `PQCHAIN/EVM/v1`；128s 40k gas、128f 100k gas）
 - 合约（`contracts/src`，solc 0.8.28 编译产物内嵌进钱包）：`PQToken`（ERC-20，不含依赖 ecrecover 的 permit）、`TokenFactory`、`PQVerify` 库 + `PQVerifyDemo`
 - RPC：`eth_call`（含回滚原因）、`eth_estimateGas`、`eth_getCode`、`eth_getStorageAt`、`eth_getLogs`；收据带 logs / contractAddress / logsBloom
 - 钱包：`pqwallet deploy`、`pqwallet token deploy|factory|create|transfer|balance|info`
