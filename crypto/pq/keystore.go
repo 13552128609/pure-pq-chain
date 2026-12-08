@@ -51,8 +51,33 @@ var (
 
 var ErrDecrypt = errors.New("keystore: could not decrypt key (wrong password?)")
 
+// Bounds on Argon2id parameters accepted from a keystore file. The file is
+// untrusted input: without bounds a crafted keystore makes the process
+// allocate up to 4 TiB (memoryKiB is a uint32) or panic (time/threads = 0).
+const (
+	minKDFTime, maxKDFTime       = 1, 16
+	minKDFMemKiB, maxKDFMemKiB   = 8 * 1024, 1024 * 1024 // 8 MiB .. 1 GiB
+	minKDFThreads, maxKDFThreads = 1, 16
+	minSaltLen, maxSaltLen       = 16, 64
+)
+
+var ErrKDFParams = errors.New("keystore: unsupported KDF parameters")
+
+func checkKDF(p KDFParams) error {
+	if p.Time < minKDFTime || p.Time > maxKDFTime ||
+		p.MemoryKiB < minKDFMemKiB || p.MemoryKiB > maxKDFMemKiB ||
+		p.Threads < minKDFThreads || p.Threads > maxKDFThreads {
+		return fmt.Errorf("%w: time %d (%d-%d), memory %d KiB (%d-%d), threads %d (%d-%d)", ErrKDFParams,
+			p.Time, minKDFTime, maxKDFTime, p.MemoryKiB, minKDFMemKiB, maxKDFMemKiB, p.Threads, minKDFThreads, maxKDFThreads)
+	}
+	return nil
+}
+
 // EncryptKey serialises k into an encrypted JSON keystore document.
 func EncryptKey(k *PrivateKey, password string, p KDFParams) ([]byte, error) {
+	if err := checkKDF(p); err != nil { // never write a file we would refuse to read
+		return nil, err
+	}
 	salt := make([]byte, 32)
 	nonce := make([]byte, 12)
 	if _, err := rand.Read(salt); err != nil {
@@ -99,6 +124,20 @@ func DecryptKey(data []byte, password string) (*PrivateKey, error) {
 	ct, err3 := hex.DecodeString(f.Cipher.Ciphertext)
 	if err := errors.Join(err1, err2, err3); err != nil {
 		return nil, err
+	}
+	// Check everything cheap before the expensive key derivation.
+	if err := checkKDF(KDFParams{Time: f.KDF.Time, MemoryKiB: f.KDF.Memory, Threads: f.KDF.Threads}); err != nil {
+		return nil, err
+	}
+	if len(salt) < minSaltLen || len(salt) > maxSaltLen {
+		return nil, fmt.Errorf("%w: salt of %d bytes", ErrKDFParams, len(salt))
+	}
+	info, err := alg.info()
+	if err != nil {
+		return nil, err
+	}
+	if len(nonce) != 12 || len(ct) != info.skSize+16 { // AES-GCM nonce; private key + tag
+		return nil, fmt.Errorf("keystore: malformed ciphertext")
 	}
 	dk := argon2.IDKey([]byte(password), salt, f.KDF.Time, f.KDF.Memory, f.KDF.Threads, 32)
 	aead, err := newGCM(dk)
