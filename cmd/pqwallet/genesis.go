@@ -220,6 +220,9 @@ func cmdGenesis(args []string) error {
 	if err := g.Validate(); err != nil { // keys match addresses, no duplicates
 		return err
 	}
+	if err := core.CheckNetworkGenesis(*network, &g); err != nil {
+		return err
+	}
 	hash, err := genesisHash(&g)
 	if err != nil {
 		return err

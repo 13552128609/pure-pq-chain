@@ -57,6 +57,7 @@ pqwallet psk --out psk.txt                              # 验证者之间共享�
 - `--alloc 地址=数量`（单位 PQC，可重复）或 `--alloc-file`（JSON：`{"0x地址": "数量"}`）把指定用户写入 genesis；同一地址多次出现会累加。`pqwallet init` 也支持这两个参数
 - 固定 `--timestamp` 后，相同输入得到相同 genesis hash，任何人都能复核；节点启动日志 `chain loaded ... genesis=0x...` 和 `admin.nodeInfo.genesis` 显示 hash
 - `pqwallet genesis` 会检查：验证者必须是 128f、地址与公钥匹配、node ID 不为空、没有重复
+- mainnet 必须设置验证者保证金（`--bond` > 0），否则 `pqwallet init` / `pqwallet genesis` 拒绝生成，`pqnode --network mainnet` 拒绝启动
 - `node.sh` 用 `--network` 启动，genesis 的 chainId 与网络不符时节点拒绝启动；mainnet 验证者若把 HTTP RPC 开到非本机地址，脚本拒绝启动
 
 ## 存储模式：归档节点与裁剪节点

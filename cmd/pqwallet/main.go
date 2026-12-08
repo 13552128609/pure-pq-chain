@@ -336,6 +336,9 @@ func cmdInit(args []string) error {
 	if err := rp.Check(); err != nil {
 		return err
 	}
+	if strings.EqualFold(*network, "mainnet") && bond.Sign() == 0 {
+		return errors.New("mainnet requires a validator bond: pass --bond (PQC)")
+	}
 	pwb := make([]byte, 16)
 	rand.Read(pwb)
 	pw := hex.EncodeToString(pwb)
@@ -394,6 +397,9 @@ func cmdInit(args []string) error {
 		fmt.Printf("alloc:       %s PQC\n", strings.Replace(a, "=", " ", 1))
 	}
 	if err := g.Validate(); err != nil { // the same check pqnode runs on load
+		return err
+	}
+	if err := core.CheckNetworkGenesis(*network, &g); err != nil {
 		return err
 	}
 	data, _ := json.MarshalIndent(&g, "", "  ")

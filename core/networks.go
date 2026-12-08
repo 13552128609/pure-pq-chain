@@ -52,3 +52,16 @@ func CheckNetwork(name string, chainID uint64) error {
 	}
 	return nil
 }
+
+// CheckNetworkGenesis applies network-specific rules to a genesis: mainnet
+// requires a non-zero validator bond (without one, slashing has nothing to
+// take and validators risk nothing by misbehaving).
+func CheckNetworkGenesis(name string, g *Genesis) error {
+	if err := CheckNetwork(name, g.ChainID); err != nil {
+		return err
+	}
+	if strings.EqualFold(name, "mainnet") && g.Rewards.resolve().ValidatorBond.Sign() <= 0 {
+		return fmt.Errorf("mainnet genesis must set a validator bond (rewards.validatorBond / --bond > 0)")
+	}
+	return nil
+}

@@ -154,7 +154,7 @@ func run(log *slog.Logger, network, datadir, genesisPath, keyFile, pwFile, httpA
 		return err
 	}
 	if network != "" {
-		if err := core.CheckNetwork(network, g.ChainID); err != nil {
+		if err := core.CheckNetworkGenesis(network, g); err != nil {
 			return fmt.Errorf("%s: %w", genesisPath, err)
 		}
 	}
