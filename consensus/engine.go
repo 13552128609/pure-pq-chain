@@ -354,6 +354,16 @@ func (e *Engine) enterHeight() {
 	}
 	e.valset = vs
 	e.setStatus()
+	// After a restart: announce again the votes signed at this height before
+	// the stop. The old process may have been the only sender, and the
+	// signer will refuse to sign anything else at those positions.
+	if e.isValidator() {
+		for _, v := range e.cfg.Signer.PersistedVotes(e.height) {
+			e.log.Info("re-announcing vote signed before restart", "type", v.Type, "height", v.Height, "round", v.Round, "block", v.BlockHash)
+			e.addVote(v)
+			e.mine = append(e.mine, v)
+		}
+	}
 
 	future := e.future
 	e.future = nil
@@ -440,8 +450,33 @@ func (e *Engine) castVote(t types.VoteType, h common.Hash) {
 		return
 	}
 	v, err := e.cfg.Signer.SignVote(t, e.height, e.round, h)
+	if errors.Is(err, ErrDoubleSign) {
+		// Typically after a restart: the signer already holds a signature
+		// for this position (or a later one) that the engine has forgotten.
+		// Re-send the persisted vote if it is for exactly this position.
+		if pv := e.cfg.Signer.PersistedVote(t, e.height, e.round); pv != nil {
+			e.log.Warn("re-sending vote signed before restart", "type", t, "height", e.height, "round", e.round,
+				"block", pv.BlockHash, "wanted", h)
+			v, err = pv, nil
+		}
+	}
 	if err != nil {
-		e.log.Error("sign vote", "type", t, "err", err)
+		e.log.Error("sign vote", "type", t, "height", e.height, "round", e.round, "err", err)
+		// Not voting must never stall the round. The prevote/precommit
+		// timeouts are normally armed by seeing 2f+1 votes; if every
+		// validator is refused (all restarted mid-round), no votes arrive,
+		// so arm this step's timeout ourselves: the round then fails and
+		// round r+1 is free to sign.
+		switch t {
+		case types.Prevote:
+			if e.once(rk("tprevote", e.round)) {
+				e.after(e.cfg.TimeoutVote+time.Duration(e.round)*e.cfg.TimeoutDelta/2, timeoutEvent{e.height, e.round, StepPrevote})
+			}
+		case types.Precommit:
+			if e.once(rk("tprecommit", e.round)) {
+				e.after(e.cfg.TimeoutVote+time.Duration(e.round)*e.cfg.TimeoutDelta/2, timeoutEvent{e.height, e.round, StepPrecommit})
+			}
+		}
 		return
 	}
 	e.addVote(v)
