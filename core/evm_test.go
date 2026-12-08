@@ -161,7 +161,7 @@ func TestPrecompileSet(t *testing.T) {
 	for _, b := range []byte{0x02, 0x03, 0x04, 0x05, 0x09} {
 		want[common.BytesToAddress([]byte{b})] = true
 	}
-	got := Precompiles()
+	got := Precompiles(big.NewInt(7777))
 	if len(got) != len(want) {
 		t.Fatalf("%d precompiles, want %d", len(got), len(want))
 	}
@@ -212,7 +212,7 @@ func TestSLHDSAPrecompileAndNoEcrecover(t *testing.T) {
 	for _, alg := range []pq.Alg{pq.AlgSLHDSASHAKE128s, pq.AlgSLHDSASHAKE128f} {
 		signer, _ := pq.KeyFromSeed(alg, make([]byte, 32))
 		pub := signer.Public()
-		sig, _ := signer.Sign(DomainEVM, msg.Bytes())
+		sig, _ := signer.Sign(EVMDomain(e.bc.Config().ChainID), msg.Bytes())
 		if !e.call(addr, demo, "check", uint8(alg), msg, pub.Bytes, sig)[0].(bool) {
 			t.Fatalf("%s: valid signature rejected", alg)
 		}
@@ -220,6 +220,14 @@ func TestSLHDSAPrecompileAndNoEcrecover(t *testing.T) {
 		bad[50] ^= 1
 		if e.call(addr, demo, "check", uint8(alg), msg, pub.Bytes, bad)[0].(bool) {
 			t.Fatalf("%s: tampered signature accepted", alg)
+		}
+		// A signature for another network (or the bare, chain-less domain)
+		// must not verify here.
+		for _, d := range []string{EVMDomain(big.NewInt(9999)), DomainEVM} {
+			other, _ := signer.Sign(d, msg.Bytes())
+			if e.call(addr, demo, "check", uint8(alg), msg, pub.Bytes, other)[0].(bool) {
+				t.Fatalf("%s: signature under %q accepted on chain %s", alg, d, e.bc.Config().ChainID)
+			}
 		}
 		// A transaction-domain signature must not verify in the EVM domain.
 		txSig, _ := signer.Sign(pq.DomainTx, msg.Bytes())

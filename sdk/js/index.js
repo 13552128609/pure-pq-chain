@@ -58,8 +58,13 @@ export const ALG_128S = "SLH-DSA-SHAKE-128s"; // default for users
 export const ALG_128F = "SLH-DSA-SHAKE-128f"; // faster signing, larger signatures
 export const ALG_ID = { [ALG_128S]: 1, [ALG_128F]: 2 };
 
-/** FIPS 205 context used by the on-chain SLH-DSA verify precompile (0x..0901). */
+/** Base of the FIPS 205 context used by the SLH-DSA verify precompile (0x..0901). */
 export const DOMAIN_EVM = "PQCHAIN/EVM/v1";
+/** Context the precompile verifies under on a given chain: "PQCHAIN/EVM/v1/<chainId>". */
+export function domainEVM(chainId) {
+  if (chainId === undefined || chainId === null) throw new Error("domainEVM: chainId required");
+  return `${DOMAIN_EVM}/${BigInt(chainId).toString()}`;
+}
 export const SLHDSA_VERIFY_PRECOMPILE = "0x0000000000000000000000000000000000000901";
 
 /** An SLH-DSA key. Signing is CPU-heavy (128s: ~1-3 s) and synchronous. */
@@ -86,8 +91,8 @@ export class PQKey {
   /** Sign raw bytes under a FIPS 205 context string. */
   sign(domain, messageHex) { return unwrap(core().sign(this.alg, this.privateKey, domain, messageHex)); }
 
-  /** Signature a contract can check with PQVerify.verify(...) on chain. */
-  signForContract(message32Hex) { return this.sign(DOMAIN_EVM, message32Hex); }
+  /** Signature a contract on chain `chainId` can check with PQVerify.verify(...). */
+  signForContract(message32Hex, chainId) { return this.sign(domainEVM(chainId), message32Hex); }
 
   /** Sign a PQ-Chain transaction; returns {raw, hash, from, size}. */
   signTransaction(tx) {
@@ -191,10 +196,12 @@ export class PQWallet extends AbstractSigner {
     throw new Error("PQWallet: EIP-712 signing (ECDSA) is not supported; use key.signForContract(hash)");
   }
 
-  /** keccak256 of a UTF-8 string, signed for PQVerify.verify on chain. */
-  signTextForContract(text) {
+  /** keccak256 of a UTF-8 string, signed for PQVerify.verify on the provider's chain. */
+  async signTextForContract(text) {
+    if (!this.provider) throw new Error("signTextForContract needs a provider (for the chain id)");
+    const { chainId } = await this.provider.getNetwork();
     const h = keccak256(toUtf8Bytes(text));
-    return { hash: h, signature: this.key.signForContract(h) };
+    return { hash: h, signature: this.key.signForContract(h, chainId) };
   }
 }
 

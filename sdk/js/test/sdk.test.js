@@ -52,11 +52,13 @@ const D = art("PQVerifyDemo");
 const demo = await new ethers.ContractFactory(D.abi, D.bin, wallet).deploy();
 await demo.waitForDeployment();
 const signer = PQKey.generate(ALG_128S);
-const { hash, signature } = new PQWallet(signer).signTextForContract("pay 100 QSD to bob");
+const { hash, signature } = await new PQWallet(signer, provider).signTextForContract("pay 100 QSD to bob");
 assert.equal(await demo.check(ALG_ID[ALG_128S], hash, signer.publicKey, signature), true);
 const bad = signature.slice(0, -2) + (signature.endsWith("00") ? "01" : "00");
 assert.equal(await demo.check(ALG_ID[ALG_128S], hash, signer.publicKey, bad), false);
-step("SLH-DSA signature made in JS verified on chain; tampered one rejected");
+const otherChain = signer.signForContract(hash, 9999n === net.chainId ? 8888n : 9999n);
+assert.equal(await demo.check(ALG_ID[ALG_128S], hash, signer.publicKey, otherChain), false);
+step("SLH-DSA signature made in JS verified on chain; tampered one and one for another chain id rejected");
 
 // 6. ECDSA-only APIs are refused explicitly.
 await assert.rejects(wallet.signMessage("hi"), /ECDSA/);

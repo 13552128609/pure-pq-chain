@@ -49,11 +49,18 @@ var SLHDSAVerifyAddress = common.HexToAddress("0x0000000000000000000000000000000
 // block signature (and vice versa).
 const DomainEVM = "PQCHAIN/EVM/v1"
 
+// EVMDomain is the context string the precompile verifies under on a given
+// chain: DomainEVM + "/" + chain id. A signature made for a contract on one
+// network (devnet 7777, testnet 9999, mainnet 8888) therefore never verifies
+// on another, even if the contract does not hash the chain id into the
+// message itself.
+func EVMDomain(chainID *big.Int) string { return DomainEVM + "/" + chainID.String() }
+
 // slhdsaVerify implements the precompile.
 //
 // Input:  alg (1 byte) || message (32 bytes) || public key || signature
 // Output: 32-byte word, 1 if the signature is valid, 0 otherwise.
-type slhdsaVerify struct{}
+type slhdsaVerify struct{ domain string }
 
 func (slhdsaVerify) Name() string { return "SLHDSA_VERIFY" }
 
@@ -64,7 +71,7 @@ func (slhdsaVerify) RequiredGas(input []byte) uint64 {
 	return 40_000 // 128s: ~1.4 ms verify (ecrecover: 3000 gas for ~0.05 ms)
 }
 
-func (slhdsaVerify) Run(input []byte) ([]byte, error) {
+func (c slhdsaVerify) Run(input []byte) ([]byte, error) {
 	out := make([]byte, 32)
 	if len(input) < 33 {
 		return out, nil
@@ -76,7 +83,7 @@ func (slhdsaVerify) Run(input []byte) ([]byte, error) {
 	msg := input[1:33]
 	pub := pq.PublicKey{Alg: alg, Bytes: input[33 : 33+alg.PublicKeySize()]}
 	sig := input[33+alg.PublicKeySize():]
-	if pq.Verify(pub, DomainEVM, msg, sig) {
+	if pq.Verify(pub, c.domain, msg, sig) {
 		out[31] = 1
 	}
 	return out, nil
@@ -100,9 +107,9 @@ var allowedPrecompiles = []byte{
 	0x09, // blake2f
 }
 
-// Precompiles returns the active precompile set: the allowlist above plus
-// SLH-DSA verify.
-func Precompiles() vm.PrecompiledContracts {
+// Precompiles returns the active precompile set of a chain: the allowlist
+// above plus SLH-DSA verify bound to the chain id.
+func Precompiles(chainID *big.Int) vm.PrecompiledContracts {
 	out := vm.PrecompiledContracts{}
 	for _, b := range allowedPrecompiles {
 		a := common.BytesToAddress([]byte{b})
@@ -112,7 +119,7 @@ func Precompiles() vm.PrecompiledContracts {
 		}
 		out[a] = c
 	}
-	out[SLHDSAVerifyAddress] = slhdsaVerify{}
+	out[SLHDSAVerifyAddress] = slhdsaVerify{domain: EVMDomain(chainID)}
 	return out
 }
 
@@ -136,6 +143,6 @@ func newEVM(ctx *BlockContext, db vm.StateDB, h *types.Header) *vm.EVM {
 		bctx.GetHash = func(uint64) common.Hash { return common.Hash{} }
 	}
 	evm := vm.NewEVM(bctx, db, ctx.EVMConfig, vm.Config{})
-	evm.SetPrecompiles(Precompiles())
+	evm.SetPrecompiles(Precompiles(ctx.Cfg.ChainID))
 	return evm
 }

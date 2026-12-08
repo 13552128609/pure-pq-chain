@@ -236,7 +236,7 @@ func decodeTransaction(args []js.Value) (interface{}, error) {
 	return out, nil
 }
 
-// sign(alg, privHex, domain, msgHex) -> sigHex. Use domain "PQCHAIN/EVM/v1"
+// sign(alg, privHex, domain, msgHex) -> sigHex. Use domain "PQCHAIN/EVM/v1/<chainId>"
 // for signatures verified by contracts through the 0x..0901 precompile.
 func sign(args []js.Value) (interface{}, error) {
 	k, err := loadKey(arg(args, 0), arg(args, 1))

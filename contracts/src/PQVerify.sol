@@ -4,7 +4,8 @@ pragma solidity ^0.8.24;
 /// @title PQVerify - SLH-DSA signature verification for contracts.
 /// @notice Wraps the PQ-Chain precompile at 0x...0901 (the post-quantum
 ///         replacement for ecrecover). Signatures must be made with the FIPS 205
-///         context string "PQCHAIN/EVM/v1".
+///         context string "PQCHAIN/EVM/v1/<chainId>" (e.g. "PQCHAIN/EVM/v1/8888" on mainnet),
+///         so a signature made for one network never verifies on another.
 library PQVerify {
     address internal constant PRECOMPILE = address(0x0901);
     uint8 internal constant SLH_DSA_SHAKE_128S = 1;
