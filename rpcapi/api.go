@@ -72,6 +72,9 @@ func (api *EthAPI) blockAt(n rpc.BlockNumber) (*types.Block, error) {
 	}
 	b := api.b.Chain.GetBlockByNumber(uint64(n))
 	if b == nil {
+		if err := api.b.Chain.CheckAvailable(uint64(n)); err != nil {
+			return nil, err // deleted on this pruned node (code 4444)
+		}
 		return nil, errors.New("block not found")
 	}
 	return b, nil
@@ -272,6 +275,10 @@ func (api *EthAPI) SendRawTransaction(ctx context.Context, raw hexutil.Bytes) (c
 func (api *EthAPI) GetBlockByNumber(n rpc.BlockNumber, full bool) (map[string]interface{}, error) {
 	b, err := api.blockAt(n)
 	if err != nil {
+		var pruned *core.HistoryPrunedError
+		if errors.As(err, &pruned) {
+			return nil, err // exists but this node deleted it: say so, not null
+		}
 		return nil, nil // Ethereum convention: null for unknown blocks
 	}
 	return marshalBlock(b, full), nil

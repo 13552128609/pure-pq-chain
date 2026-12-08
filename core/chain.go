@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"sync/atomic"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -26,6 +27,7 @@ const MaxFutureDrift = 15 // seconds
 var (
 	keyHead     = []byte("pq/head")
 	keyGenesis  = []byte("pq/genesis")
+	keyPruned   = []byte("pq/pruned") // highest block number whose history was deleted (absent = none)
 	prefNum     = []byte("pq/n/") // num -> hash
 	prefBlock   = []byte("pq/b/") // hash -> block rlp
 	prefReceipt = []byte("pq/r/") // hash -> receipts rlp
@@ -68,7 +70,11 @@ type BlockChain struct {
 	head      *types.Block
 	evmConfig *params.ChainConfig
 	retention uint64 // 0 = archive; otherwise keep bodies of the newest N blocks
-	vsMu      sync.Mutex
+	// pruned is the highest block whose body/receipts/certificate were
+	// deleted (0 = none); blocks 1..pruned are gone. Persisted in keyPruned,
+	// so it stays true when the retention setting changes between restarts.
+	pruned atomic.Uint64
+	vsMu   sync.Mutex
 	valsets   map[uint64]*ValidatorSet // epoch -> set (cache of prefValset), guarded by vsMu
 	pending   []types.ValidatorChange  // accepted changes in the head's epoch
 
@@ -146,7 +152,31 @@ func NewBlockChain(db ethdb.Database, g *Genesis) (*BlockChain, error) {
 	if err := bc.loadPending(); err != nil {
 		return nil, err
 	}
+	bc.loadPruned()
 	return bc, nil
+}
+
+// loadPruned restores how much history was deleted. Databases written before
+// the marker existed are probed: deleted history is always a prefix 1..k.
+func (bc *BlockChain) loadPruned() {
+	if v, err := bc.db.Get(keyPruned); err == nil && len(v) == 8 {
+		bc.pruned.Store(binary.BigEndian.Uint64(v))
+		return
+	}
+	head := bc.head.Number()
+	if head == 0 || bc.GetBlockByNumber(1) != nil {
+		return
+	}
+	lo, hi := uint64(1), head // block lo is missing, block hi is stored (the head)
+	for hi-lo > 1 {
+		mid := lo + (hi-lo)/2
+		if bc.GetBlockByNumber(mid) == nil {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	bc.pruned.Store(lo)
 }
 
 func (bc *BlockChain) Config() *Config   { return bc.cfg }

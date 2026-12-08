@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"sort"
@@ -387,10 +388,11 @@ func (bc *BlockChain) insertLocked(b *types.Block, cert *types.CommitCert) error
 	if err := bc.writeBlock(batch, b, receipts, nil); err != nil {
 		return err
 	}
-	bc.expireHistory(batch, n)
+	pruned := bc.expireHistory(batch, n)
 	if err := batch.Write(); err != nil {
 		return err
 	}
+	bc.pruned.Store(pruned)
 	bc.head = b
 	if bc.cfg.IsEpochEnd(n) {
 		bc.pending = nil
@@ -486,35 +488,66 @@ func (bc *BlockChain) SetHistoryRetention(n uint64) error {
 // HistoryRetention returns the configured retention (0 = archive).
 func (bc *BlockChain) HistoryRetention() uint64 { return bc.retention }
 
-// expireHistory deletes the data of block head-retention (one per insert).
-func (bc *BlockChain) expireHistory(batch ethdb.Batch, head uint64) {
+// maxExpirePerInsert bounds how many old blocks one insert deletes. Normally
+// one block expires per insert; after the retention shrank (or an archive
+// node switched to pruned mode) the backlog is worked off at this rate
+// instead of in one long pause.
+const maxExpirePerInsert = 64
+
+// expireHistory deletes, in batch, the history of blocks pruned+1 ..
+// head-retention (at most maxExpirePerInsert of them) and returns the new
+// pruned watermark, which the caller publishes after the batch is written.
+func (bc *BlockChain) expireHistory(batch ethdb.Batch, head uint64) uint64 {
+	pruned := bc.pruned.Load()
 	if bc.retention == 0 || head <= bc.retention {
-		return
+		return pruned
 	}
-	old := head - bc.retention
-	if old == 0 {
-		return // keep genesis
+	target := head - bc.retention // genesis (0) is never deleted: target >= 1 here
+	if target > pruned+maxExpirePerInsert {
+		target = pruned + maxExpirePerInsert
 	}
-	b := bc.GetBlockByNumber(old)
-	if b == nil {
-		return
+	for n := pruned + 1; n <= target; n++ {
+		if b := bc.GetBlockByNumber(n); b != nil {
+			h := b.Hash()
+			for _, tx := range b.Transactions() {
+				batch.Delete(hashKey(prefTxLoc, tx.Hash()))
+			}
+			batch.Delete(hashKey(prefBlock, h))
+			batch.Delete(hashKey(prefReceipt, h))
+		}
+		batch.Delete(u64Key(prefCert, n))
 	}
-	h := b.Hash()
-	for _, tx := range b.Transactions() {
-		batch.Delete(hashKey(prefTxLoc, tx.Hash()))
+	if target > pruned {
+		batch.Put(keyPruned, binary.BigEndian.AppendUint64(nil, target))
+		return target
 	}
-	batch.Delete(hashKey(prefBlock, h))
-	batch.Delete(hashKey(prefReceipt, h))
-	batch.Delete(u64Key(prefCert, old))
+	return pruned
 }
 
-// OldestAvailable returns the lowest block number whose body is still stored.
+// OldestAvailable returns the lowest block number whose body is still stored
+// (0 when nothing was deleted). It reflects what is actually on disk.
 func (bc *BlockChain) OldestAvailable() uint64 {
-	head := bc.CurrentBlock().Number()
-	if bc.retention == 0 || head <= bc.retention {
-		return 0
+	if p := bc.pruned.Load(); p > 0 {
+		return p + 1
 	}
-	return head - bc.retention + 1
+	return 0
+}
+
+// HistoryPrunedError reports a request for history this node deleted. It
+// carries the JSON-RPC code 4444 used by Ethereum clients for pruned history.
+type HistoryPrunedError struct{ Oldest uint64 }
+
+func (e *HistoryPrunedError) Error() string {
+	return fmt.Sprintf("history pruned: this node keeps blocks from %d on (use an archive node)", e.Oldest)
+}
+func (e *HistoryPrunedError) ErrorCode() int { return 4444 }
+
+// CheckAvailable returns a *HistoryPrunedError if block n was deleted.
+func (bc *BlockChain) CheckAvailable(n uint64) error {
+	if p := bc.pruned.Load(); n >= 1 && n <= p {
+		return &HistoryPrunedError{Oldest: p + 1}
+	}
+	return nil
 }
 
 // AddLateCommitSig adds a valid precommit that arrived after the head block was

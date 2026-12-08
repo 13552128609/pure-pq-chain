@@ -193,14 +193,23 @@ func (bc *BlockChain) GetLogs(q FilterQuery) ([]*gethtypes.Log, error) {
 	if q.To-q.From > MaxLogRange {
 		return nil, fmt.Errorf("block range too large (max %d)", MaxLogRange)
 	}
+	// A range reaching into deleted history is an error, not an empty or
+	// partial result that a client would take as "no such logs".
+	if p := bc.pruned.Load(); p > 0 && q.To >= 1 && q.From <= p {
+		return nil, &HistoryPrunedError{Oldest: p + 1}
+	}
 	var out []*gethtypes.Log
-	for n := q.From; n <= q.To; n++ {
+	head := bc.CurrentBlock().Number()
+	for n := q.From; n <= q.To && n <= head; n++ {
 		if q.Ctx != nil && n%64 == 0 && q.Ctx.Err() != nil {
 			return nil, ErrCallAborted
 		}
 		b := bc.GetBlockByNumber(n)
 		if b == nil {
-			break
+			if err := bc.CheckAvailable(n); err != nil {
+				return nil, err // pruned while we were scanning
+			}
+			return nil, fmt.Errorf("block %d missing from database", n)
 		}
 		for _, r := range bc.GetReceipts(b.Hash()) {
 			for _, l := range r.Logs {

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"math/big"
 	"testing"
 
@@ -103,5 +104,62 @@ func TestSealPrunedAndHistoryExpiry(t *testing.T) {
 	}
 	if fresh.CurrentBlock().Hash() != archive.CurrentBlock().Hash() {
 		t.Fatal("fresh node diverged")
+	}
+
+	// 4. eth_getLogs over deleted history is an error, not an empty result.
+	var perr *HistoryPrunedError
+	for _, q := range []FilterQuery{{From: 1, To: 12}, {From: 8, To: 8}, {From: 0, To: 9}} {
+		if _, err := pruned.GetLogs(q); !errors.As(err, &perr) || perr.Oldest != 9 {
+			t.Fatalf("GetLogs %d..%d on pruned node: %v, want history pruned (oldest 9)", q.From, q.To, err)
+		}
+	}
+	if _, err := pruned.GetLogs(FilterQuery{From: 9, To: 12}); err != nil {
+		t.Fatalf("GetLogs over kept blocks: %v", err)
+	}
+	if _, err := pruned.GetLogs(FilterQuery{From: 0, To: 0}); err != nil {
+		t.Fatalf("GetLogs on genesis: %v", err)
+	}
+	if _, err := archive.GetLogs(FilterQuery{From: 1, To: 12}); err != nil {
+		t.Fatalf("GetLogs on archive: %v", err)
+	}
+	if pruned.CheckAvailable(8) == nil || pruned.CheckAvailable(9) != nil || pruned.CheckAvailable(0) != nil {
+		t.Fatal("CheckAvailable wrong")
+	}
+
+	// 5. The watermark survives restarts with a different retention: raising
+	// it must not claim history that is already gone.
+	reopened, err := NewBlockChain(db2, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened.SetHistoryRetention(8)
+	if got := reopened.OldestAvailable(); got != 9 {
+		t.Fatalf("after raising retention: oldest %d, want 9 (blocks 1-8 are gone)", got)
+	}
+
+	// 6. Databases written before the watermark existed are probed.
+	db2.Delete(keyPruned)
+	legacy, _ := NewBlockChain(db2, g)
+	if got := legacy.OldestAvailable(); got != 9 {
+		t.Fatalf("probed oldest %d, want 9", got)
+	}
+
+	// 7. Switching an archive node to pruned mode works off the backlog
+	// (here in one insert: it is below maxExpirePerInsert).
+	archive.SetHistoryRetention(4)
+	res, err := archive.BuildBlock(archive.CurrentBlock().Time()+1, nil, val)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.InsertBlock(res.Block, certify(t, archive, res.Block, val)); err != nil {
+		t.Fatal(err)
+	}
+	if got := archive.OldestAvailable(); got != 10 {
+		t.Fatalf("archive switched to pruned: oldest %d, want 10", got)
+	}
+	for n := uint64(1); n <= 9; n++ {
+		if archive.GetBlockByNumber(n) != nil {
+			t.Fatalf("backlog block %d not deleted", n)
+		}
 	}
 }
