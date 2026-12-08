@@ -91,7 +91,7 @@ type RewardParams struct {
 	EpochReward          *math.HexOrDecimal256 `json:"epochReward,omitempty"`          // newly minted per epoch into the pool (default 0)
 	ValidatorBond        *math.HexOrDecimal256 `json:"validatorBond,omitempty"`        // bond per validator (default 0 = no bond)
 	SlashBps             *uint64               `json:"slashBps,omitempty"`             // bond share burned on double-sign (default 1000 = 10%)
-	MinParticipationBps  *uint64               `json:"minParticipationBps,omitempty"`  // below this an epoch's reward is forfeited (default 9500)
+	MinParticipationBps  *uint64               `json:"minParticipationBps,omitempty"`  // optional floor: below it the epoch reward is forfeited (default 0: pay is linear in participation)
 	InactiveBps          *uint64               `json:"inactiveBps,omitempty"`          // below this the validator is flagged inactive (default 5000)
 	JailEpochs           *uint64               `json:"jailEpochs,omitempty"`           // epochs without rewards after a double-sign (default 1)
 	EvidenceMaxAgeEpochs *uint64               `json:"evidenceMaxAgeEpochs,omitempty"` // how old evidence may be (default 2)
@@ -113,7 +113,7 @@ type RewardConfig struct {
 }
 
 func (p *RewardParams) resolve() RewardConfig {
-	c := RewardConfig{ProposerShareBps: 1000, ProposerBonusBps: 500, SlashBps: 1000, MinParticipationBps: 9500,
+	c := RewardConfig{ProposerShareBps: 1000, ProposerBonusBps: 500, SlashBps: 1000, MinParticipationBps: 0,
 		InactiveBps: 5000, JailEpochs: 1, EvidenceMaxAgeEpochs: 2, EvidenceRewardBps: 1000,
 		EpochReward: new(big.Int), ValidatorBond: new(big.Int)}
 	if p == nil {

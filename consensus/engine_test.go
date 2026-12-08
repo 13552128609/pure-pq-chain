@@ -178,8 +178,8 @@ func TestBFTAllOnline(t *testing.T) {
 	if err := vs.VerifyCommit(c.Config().ChainID, head.Number(), head.Hash(), cert); err != nil {
 		t.Fatalf("head certificate: %v", err)
 	}
-	// Non-anchor, non-head certificates are pruned.
-	if c.GetCommitCert(1) != nil && head.Number() > 2 {
+	// Non-anchor certificates older than the late-commit window are pruned.
+	if c.GetCommitCert(1) != nil && head.Number() > 1+core.LateCommitWindow {
 		t.Fatal("certificate of block 1 should have been pruned")
 	}
 }

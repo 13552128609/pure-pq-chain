@@ -108,16 +108,18 @@ func TestValidatorIncentives(t *testing.T) {
 	for i := range v {
 		pays[i] = e.num(types.RewardsAddress, lastRewardKey(v[i].Address()))
 	}
-	if pays[3].Sign() != 0 {
-		t.Fatal("v3 (3/7 participation < 95%) must forfeit its share")
-	}
 	if pays[0].Cmp(pays[1]) != 0 || pays[1].Cmp(pays[2]) != 0 || pays[0].Sign() <= 0 {
 		t.Fatalf("full participants must get equal shares: %v", pays)
 	}
+	// Pay is linear in participation (no cliff): v3 gets 3/7 of a full share.
+	if want := new(big.Int).Div(new(big.Int).Mul(pays[0], big.NewInt(3)), big.NewInt(7)); new(big.Int).Sub(pays[3], want).CmpAbs(big.NewInt(2)) > 0 {
+		t.Fatalf("v3 (3/7 participation) got %s, want ~%s", pays[3], want)
+	}
 	burned := e.num(types.RewardsAddress, burnedKey())
-	// The forfeited quarter is burned, NOT redistributed: burned ~= one share.
-	if d := new(big.Int).Sub(burned, pays[0]); d.Sign() < 0 || d.Cmp(big.NewInt(4)) >= 0 {
-		t.Fatalf("burned %s, want one forfeited share %s (+ rounding dust)", burned, pays[0])
+	// v3's unearned 4/7 is burned, NOT redistributed.
+	unearned := new(big.Int).Sub(pays[0], pays[3])
+	if d := new(big.Int).Sub(burned, unearned); d.Sign() < 0 || d.Cmp(big.NewInt(8)) >= 0 {
+		t.Fatalf("burned %s, want v3's unearned %s (+ rounding dust)", burned, unearned)
 	}
 	if e.bal(types.FeePoolAddress).Sign() != 0 {
 		t.Fatal("pool must be empty after settlement")
@@ -341,5 +343,71 @@ func TestProposalEvidenceAndReporterReward(t *testing.T) {
 	// The same offense is punished once.
 	if b := e.block(v[0], v, sysTx(t, bc, e.sys, &e.sysN, types.EvidenceAddress, &ev, nil)); len(b.Transactions()) != 1 {
 		t.Fatal("duplicate proposal evidence included")
+	}
+}
+
+// TestLateSignersCreditOmittedValidator: a validator whose precommit is
+// missing from a block's ParentSigners (left out by the proposer, or late)
+// is credited by a later block's LateSigners, proven by its signature.
+func TestLateSignersCreditOmittedValidator(t *testing.T) {
+	v := []*pq.PrivateKey{seedKey(t, pq.AlgSLHDSASHAKE128f, 1), seedKey(t, pq.AlgSLHDSASHAKE128f, 2),
+		seedKey(t, pq.AlgSLHDSASHAKE128f, 3), seedKey(t, pq.AlgSLHDSASHAKE128f, 4)}
+	payer := seedKey(t, pq.AlgSLHDSASHAKE128f, 9)
+	g := testGenesis(v[0], payer.Address())
+	g.EpochLength = 64
+	g.Validators = []Validator{genVal(v[0]), genVal(v[1]), genVal(v[2]), genVal(v[3])}
+	db, _ := OpenDatabase("")
+	bc, err := NewBlockChain(db, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &incEnv{t: t, bc: bc, v: v, payer: payer, sys: payer}
+	e.block(v[0], v)           // 1
+	b2 := e.block(v[1], v[:3]) // 2: certificate without v3
+	e.block(v[2], v)           // 3: ParentSigners(2) lacks v3
+	part := func() int64 { return e.num(types.RewardsAddress, partKey(0, v[3].Address())).Int64() }
+	before := part()
+
+	// v3's precommit for block 2 arrives late and is added to the stored certificate.
+	sig, _ := v[3].Sign(types.DomainVote, types.VoteSignBytes(bc.Config().ChainID, types.Precommit, 2, 0, b2.Hash()))
+	late := &types.Vote{Type: types.Precommit, Height: 2, Round: 0, BlockHash: b2.Hash(), Validator: v[3].Address(), Sig: sig}
+	if err := bc.AddLateCommitSig(late); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := bc.BuildBlock(bc.CurrentBlock().Time()+1, nil, v[3]) // 4
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := res.Block.Header().LateSigners
+	if len(ls) != 1 || ls[0].Height != 2 || !types.BitSet(ls[0].Signers, 3) || types.PopCount(ls[0].Signers) != 1 {
+		t.Fatalf("late signers %+v, want v3 for block 2", ls)
+	}
+	// The proposal travels over the network with its proofs and validates.
+	enc, _ := rlp.EncodeToBytes(res.Block)
+	wire := new(types.Block)
+	if err := rlp.DecodeBytes(enc, wire); err != nil {
+		t.Fatal(err)
+	}
+	if err := bc.ValidateProposal(wire); err != nil {
+		t.Fatalf("proposal with late signers rejected: %v", err)
+	}
+	// A forged late signature is rejected.
+	bad := wire.LateCommits()[0]
+	forged := &types.CommitCert{Height: bad.Height, Round: bad.Round, BlockHash: bad.BlockHash,
+		Sigs: []types.CommitSig{{Index: bad.Sigs[0].Index, Sig: append([]byte{0}, bad.Sigs[0].Sig[1:]...)}}}
+	if err := bc.ValidateProposal(wire.WithLateCommits([]*types.CommitCert{forged})); err == nil {
+		t.Fatal("forged late signature accepted")
+	}
+	if err := bc.InsertBlock(res.Block, certify(t, bc, res.Block, v...)); err != nil {
+		t.Fatal(err)
+	}
+	// +1 for block 3 (in ParentSigners of 4) and +1 late for block 2.
+	if got := part() - before; got != 2 {
+		t.Fatalf("v3 credited %d, want 2", got)
+	}
+	// Nothing is credited twice: the next block has no late signers.
+	if res, _ := bc.BuildBlock(bc.CurrentBlock().Time()+1, nil, v[0]); len(res.Block.Header().LateSigners) != 0 {
+		t.Fatal("already credited signature offered again")
 	}
 }

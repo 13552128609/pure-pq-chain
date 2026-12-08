@@ -134,7 +134,8 @@ const MaxRoundsAhead = 8
 
 // inWindow reports whether a message for (h, r) can matter now: the current
 // height (rounds up to MaxRoundsAhead ahead), the next height (its first
-// rounds), or a late precommit for the block just committed. Anything else is
+// rounds), or a late precommit for one of the last LateCommitWindow+1
+// committed blocks. Anything else is
 // dropped before any signature check and is never relayed.
 func (e *Engine) inWindow(h, r uint64, latePrecommit bool) bool {
 	H, R := e.curHeight.Load(), e.curRound.Load()
@@ -145,8 +146,10 @@ func (e *Engine) inWindow(h, r uint64, latePrecommit bool) bool {
 		return r <= R+MaxRoundsAhead
 	case h == H+1:
 		return r <= MaxRoundsAhead
-	case h+1 == H:
-		return latePrecommit
+	case h < H:
+		// A late precommit for a recently committed block: it can still be
+		// credited (ParentSigners / LateSigners of later proposals).
+		return latePrecommit && h+1+core.LateCommitWindow >= H
 	}
 	return false
 }
@@ -301,10 +304,10 @@ func (e *Engine) handle(ev interface{}) {
 			e.addVote(ev.v)
 		case ev.v.Height == e.height+1 && len(e.future) < 1024:
 			e.future = append(e.future, ev)
-		case ev.v.Height+1 == e.height && ev.v.Type == types.Precommit:
-			// A late precommit for the block we just committed: add it to the
-			// head certificate so the next proposer's ParentSigners bitmap
-			// (reward participation) includes every validator that voted.
+		case ev.v.Height < e.height && ev.v.Type == types.Precommit:
+			// A late precommit for a recently committed block: add it to that
+			// block's stored certificate, so a later proposer credits it
+			// (ParentSigners for the head, LateSigners for older blocks).
 			if err := e.chain.AddLateCommitSig(ev.v); err == nil {
 				e.log.Debug("added late precommit to head certificate", "height", ev.v.Height, "validator", ev.v.Validator)
 			}

@@ -38,6 +38,19 @@ type Header struct {
 	// drives the participation-based reward split (M6).
 	ParentSigners []byte
 	Extra         []byte
+	// LateSigners credits precommits for recent ancestors (up to
+	// LateCommitWindow heights back, same epoch) that no earlier block
+	// credited: a proposer that leaves signatures out of ParentSigners
+	// cannot exclude a validator, because a later proposer adds them here.
+	// Optional and last, so headers without it encode (and hash) as before.
+	LateSigners []LateSigners `rlp:"optional"`
+}
+
+// LateSigners is a bitmap, over the validator set of Height, of precommits
+// for block Height credited by this block.
+type LateSigners struct {
+	Height  uint64
+	Signers []byte
 }
 
 // SignerBitmap builds the ParentSigners bitmap from a commit certificate.
@@ -86,16 +99,20 @@ type Block struct {
 	// validators can check ParentSigners; like the seal it is outside the
 	// block hash and not stored once the block is committed.
 	lastCommit *CommitCert
+	// lateCommits prove the header's LateSigners: one partial certificate
+	// per entry, holding exactly the credited precommits. Transport-only.
+	lateCommits []*CommitCert
 
 	hash atomic.Pointer[common.Hash]
 	size atomic.Uint64
 }
 
 type extBlock struct {
-	Header     *Header
-	Txs        []*Transaction
-	Seal       Seal
-	LastCommit *CommitCert `rlp:"nil"`
+	Header      *Header
+	Txs         []*Transaction
+	Seal        Seal
+	LastCommit  *CommitCert   `rlp:"nil"`
+	LateCommits []*CommitCert `rlp:"optional"`
 }
 
 // NewBlock assembles a block. TxRoot is (re)computed from txs.
@@ -103,6 +120,10 @@ func NewBlock(h *Header, txs []*Transaction) *Block {
 	cp := *h
 	cp.Extra = common.CopyBytes(h.Extra)
 	cp.ParentSigners = common.CopyBytes(h.ParentSigners)
+	cp.LateSigners = nil
+	for _, l := range h.LateSigners {
+		cp.LateSigners = append(cp.LateSigners, LateSigners{Height: l.Height, Signers: common.CopyBytes(l.Signers)})
+	}
 	cp.TxRoot = DeriveRoot(Transactions(txs))
 	return &Block{header: &cp, txs: append(Transactions(nil), txs...)}
 }
@@ -135,7 +156,8 @@ func (b *Block) Size() uint64 {
 
 // WithSeal returns a copy of the block carrying the given seal.
 func (b *Block) WithSeal(s Seal) *Block {
-	return &Block{header: b.header, txs: b.txs, lastCommit: b.lastCommit, seal: Seal{s.Alg, common.CopyBytes(s.PubKey), common.CopyBytes(s.Sig)}}
+	return &Block{header: b.header, txs: b.txs, lastCommit: b.lastCommit, lateCommits: b.lateCommits,
+		seal: Seal{s.Alg, common.CopyBytes(s.PubKey), common.CopyBytes(s.Sig)}}
 }
 
 // LastCommit returns the carried parent certificate (nil once stored).
@@ -143,7 +165,15 @@ func (b *Block) LastCommit() *CommitCert { return b.lastCommit }
 
 // WithLastCommit returns a copy carrying the parent's certificate.
 func (b *Block) WithLastCommit(c *CommitCert) *Block {
-	return &Block{header: b.header, txs: b.txs, seal: b.seal, lastCommit: c}
+	return &Block{header: b.header, txs: b.txs, seal: b.seal, lastCommit: c, lateCommits: b.lateCommits}
+}
+
+// LateCommits returns the carried proofs of LateSigners (nil once stored).
+func (b *Block) LateCommits() []*CommitCert { return b.lateCommits }
+
+// WithLateCommits returns a copy carrying proofs for the header's LateSigners.
+func (b *Block) WithLateCommits(cs []*CommitCert) *Block {
+	return &Block{header: b.header, txs: b.txs, seal: b.seal, lastCommit: b.lastCommit, lateCommits: cs}
 }
 
 // Stripped returns the form stored after commit: no seal, no last commit.
@@ -174,7 +204,7 @@ func (b *Block) VerifySeal() error {
 }
 
 func (b *Block) EncodeRLP(w io.Writer) error {
-	return rlp.Encode(w, &extBlock{Header: b.header, Txs: b.txs, Seal: b.seal, LastCommit: b.lastCommit})
+	return rlp.Encode(w, &extBlock{Header: b.header, Txs: b.txs, Seal: b.seal, LastCommit: b.lastCommit, LateCommits: b.lateCommits})
 }
 
 func (b *Block) DecodeRLP(s *rlp.Stream) error {
@@ -185,7 +215,7 @@ func (b *Block) DecodeRLP(s *rlp.Stream) error {
 	if eb.Header == nil {
 		return errors.New("block without header")
 	}
-	b.header, b.txs, b.seal, b.lastCommit = eb.Header, eb.Txs, eb.Seal, eb.LastCommit
+	b.header, b.txs, b.seal, b.lastCommit, b.lateCommits = eb.Header, eb.Txs, eb.Seal, eb.LastCommit, eb.LateCommits
 	return nil
 }
 

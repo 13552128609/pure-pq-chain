@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 
+	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/wanchain/pure-pq-chain/core/types"
 	"github.com/wanchain/pure-pq-chain/crypto/pq"
 )
@@ -53,6 +54,11 @@ func (bc *BlockChain) BuildBlock(timestamp uint64, txs []*types.Transaction, key
 		}
 		header.ParentSigners = types.SignerBitmap(lastCommit, ps.Size())
 	}
+	// Late precommits: credit signatures of recent ancestors that are in our
+	// stored certificates but were not credited by the blocks so far (a
+	// proposer left them out, or they arrived after the next block started).
+	var lateProofs []*types.CommitCert
+	header.LateSigners, lateProofs = bc.lateSigners(sdb, ctx, header.Number)
 	feesBefore := sdb.GetBalance(types.FeePoolAddress).ToBig()
 	var (
 		included types.Transactions
@@ -88,9 +94,53 @@ func (bc *BlockChain) BuildBlock(timestamp uint64, txs []*types.Transaction, key
 		return nil, err
 	}
 	header.StateRoot = sdb.IntermediateRoot(Rules)
-	block, err := types.SealBlock(types.NewBlock(header, included).WithLastCommit(lastCommit), key)
+	block, err := types.SealBlock(types.NewBlock(header, included).WithLastCommit(lastCommit).WithLateCommits(lateProofs), key)
 	if err != nil {
 		return nil, err
 	}
 	return &BuildResult{Block: block, Dropped: dropped}, nil
+}
+
+// lateSigners picks, for block number num, uncredited precommits of the
+// ancestors num-1-LateCommitWindow .. num-2 in the same epoch, from the
+// stored certificates, up to MaxLateSigsPerBlock. sdb is the parent state.
+func (bc *BlockChain) lateSigners(sdb *state.StateDB, ctx *BlockContext, num uint64) ([]types.LateSigners, []*types.CommitCert) {
+	var late []types.LateSigners
+	var proofs []*types.CommitCert
+	epoch := bc.cfg.EpochOf(num)
+	n := ctx.Valset.Size()
+	budget := MaxLateSigsPerBlock
+	lo := uint64(1)
+	if num > LateCommitWindow+1 {
+		lo = num - 1 - LateCommitWindow
+	}
+	for hh := lo; hh+2 <= num && budget > 0; hh++ {
+		if bc.cfg.EpochOf(hh) != epoch {
+			continue
+		}
+		cert := bc.GetCommitCert(hh)
+		if cert == nil {
+			continue
+		}
+		credited := getCredited(sdb, hh, n)
+		bm := make([]byte, (n+7)/8)
+		var sigs []types.CommitSig
+		for _, sg := range cert.Sigs {
+			i := int(sg.Index)
+			if i >= n || types.BitSet(credited, i) || types.BitSet(bm, i) {
+				continue
+			}
+			if budget == 0 {
+				break
+			}
+			bm[i/8] |= 1 << (uint(i) % 8)
+			sigs = append(sigs, sg)
+			budget--
+		}
+		if len(sigs) > 0 {
+			late = append(late, types.LateSigners{Height: hh, Signers: bm})
+			proofs = append(proofs, &types.CommitCert{Height: hh, Round: cert.Round, BlockHash: cert.BlockHash, Sigs: sigs})
+		}
+	}
+	return late, proofs
 }

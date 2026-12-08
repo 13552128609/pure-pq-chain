@@ -101,6 +101,28 @@ func bps(x *big.Int, b uint64) *big.Int {
 	return new(big.Int).Div(new(big.Int).Mul(x, new(big.Int).SetUint64(b)), big.NewInt(10000))
 }
 
+// LateCommitWindow: a block may credit precommits for ancestors up to this
+// many heights before its parent (same epoch only), see Header.LateSigners.
+const LateCommitWindow = 8
+
+// MaxLateSigsPerBlock bounds the late signatures one proposal carries.
+const MaxLateSigsPerBlock = 32
+
+// creditedKey holds the bitmap of validators already credited for block h
+// (by ParentSigners or LateSigners). Kept for the window only.
+func creditedKey(h uint64) common.Hash { return slot("credited", u64b(h)) }
+
+func getCredited(db *state.StateDB, h uint64, n int) []byte {
+	v := db.GetState(types.RewardsAddress, creditedKey(h))
+	return append([]byte(nil), v[:(n+7)/8]...)
+}
+
+func setCredited(db *state.StateDB, h uint64, bm []byte) {
+	var v common.Hash
+	copy(v[:], bm)
+	db.SetState(types.RewardsAddress, creditedKey(h), v)
+}
+
 // finalizeBlock runs after the block's transactions: credit participation,
 // pay the proposer's cut of this block's fees and, at an epoch end, settle.
 // feesBefore is the fee pool balance before the first transaction.
@@ -114,6 +136,7 @@ func finalizeBlock(ctx *BlockContext, db *state.StateDB, h *types.Header, feesBe
 			return err
 		}
 		parentSize = ps.Size()
+		setCredited(db, h.Number-1, h.ParentSigners)
 		for i, v := range ps.Validators {
 			if types.BitSet(h.ParentSigners, i) {
 				signers++
@@ -123,6 +146,31 @@ func finalizeBlock(ctx *BlockContext, db *state.StateDB, h *types.Header, feesBe
 		}
 		k := blocksKey(ctx.Epoch)
 		setNum(db, types.RewardsAddress, k, new(big.Int).Add(getNum(db, types.RewardsAddress, k), big.NewInt(1)))
+	}
+	// 1b. Late precommits for recent ancestors that no block credited yet.
+	for _, l := range h.LateSigners {
+		vs, err := ctx.ValsetOfEpoch(ctx.Cfg.EpochOf(l.Height))
+		if err != nil {
+			return err
+		}
+		credited := getCredited(db, l.Height, vs.Size())
+		for i := range l.Signers {
+			if i < len(credited) && l.Signers[i]&credited[i] != 0 {
+				return fmt.Errorf("late signer for block %d already credited", l.Height)
+			}
+		}
+		for i, v := range vs.Validators {
+			if types.BitSet(l.Signers, i) {
+				k := partKey(ctx.Epoch, v.Address)
+				setNum(db, types.RewardsAddress, k, new(big.Int).Add(getNum(db, types.RewardsAddress, k), big.NewInt(1)))
+				credited[i/8] |= 1 << (uint(i) % 8)
+			}
+		}
+		setCredited(db, l.Height, credited)
+	}
+	// Credited bitmaps older than the window are no longer needed.
+	if h.Number > LateCommitWindow+2 {
+		db.SetState(types.RewardsAddress, creditedKey(h.Number-LateCommitWindow-2), common.Hash{})
 	}
 	// 2. Proposer's cut of this block's fees.
 	fees := new(big.Int).Sub(db.GetBalance(types.FeePoolAddress).ToBig(), feesBefore)

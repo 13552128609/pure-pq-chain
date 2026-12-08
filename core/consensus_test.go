@@ -126,11 +126,12 @@ func TestValidatorSetChangeAcrossEpochs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Certificate pruning: epoch ends (4, 8) and the head are kept, others gone.
+	// Certificate pruning: epoch ends (4, 8) and the newest LateCommitWindow+1
+	// are kept, the others are gone.
 	head := bc.CurrentBlock().Number()
 	for n := uint64(1); n <= head; n++ {
 		kept := bc.GetCommitCert(n) != nil
-		want := n == 4 || n == 8 || n == head
+		want := n == 4 || n == 8 || n+LateCommitWindow >= head
 		if kept != want {
 			t.Fatalf("block %d: cert kept=%v want %v", n, kept, want)
 		}

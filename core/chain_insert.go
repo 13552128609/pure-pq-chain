@@ -189,6 +189,9 @@ func (bc *BlockChain) verifyHeader(b *types.Block, parent *types.Block, vs *Vali
 			}
 		}
 	}
+	if err := bc.verifyLateSigners(b, requireSeal); err != nil {
+		return err
+	}
 	if len(h.Extra) > 32 {
 		return errors.New("extra data too long")
 	}
@@ -261,6 +264,83 @@ func (bc *BlockChain) ValidateProposal(b *types.Block) error {
 }
 
 // ---------------------------------------------------------------- insertion
+
+// verifyLateSigners checks the header's LateSigners: entries for distinct,
+// increasing ancestors within LateCommitWindow of the parent and in the
+// block's epoch, well-formed non-empty bitmaps, at most MaxLateSigsPerBlock
+// bits in all. A proposal (requireSeal) must also carry a valid precommit
+// for every credited bit. (That the bits were not credited before is
+// checked against state when the block executes.)
+func (bc *BlockChain) verifyLateSigners(b *types.Block, requireSeal bool) error {
+	h := b.Header()
+	if len(h.LateSigners) == 0 {
+		if len(b.LateCommits()) != 0 {
+			return errors.New("late commits without late signers")
+		}
+		return nil
+	}
+	epoch := bc.cfg.EpochOf(h.Number)
+	vs, err := bc.ValidatorSetForEpoch(epoch)
+	if err != nil {
+		return err
+	}
+	n := vs.Size()
+	total := 0
+	var prev uint64
+	for _, l := range h.LateSigners {
+		if l.Height < 1 || l.Height+2 > h.Number || l.Height+1+LateCommitWindow < h.Number {
+			return fmt.Errorf("late signers for block %d outside the window", l.Height)
+		}
+		if bc.cfg.EpochOf(l.Height) != epoch {
+			return errors.New("late signers from another epoch")
+		}
+		if l.Height <= prev {
+			return errors.New("late signers not in increasing height order")
+		}
+		prev = l.Height
+		if len(l.Signers) != (n+7)/8 {
+			return errors.New("late signer bitmap has wrong length")
+		}
+		for i := n; i < len(l.Signers)*8; i++ {
+			if types.BitSet(l.Signers, i) {
+				return errors.New("late signer bitmap has bits beyond the validator set")
+			}
+		}
+		c := types.PopCount(l.Signers)
+		if c == 0 {
+			return errors.New("empty late signer bitmap")
+		}
+		total += c
+	}
+	if total > MaxLateSigsPerBlock {
+		return fmt.Errorf("more than %d late signatures", MaxLateSigsPerBlock)
+	}
+	if !requireSeal {
+		return nil // committed block: its certificate vouches for it
+	}
+	proofs := b.LateCommits()
+	if len(proofs) != len(h.LateSigners) {
+		return errors.New("proposal lacks proofs for its late signers")
+	}
+	for i, l := range h.LateSigners {
+		c := proofs[i]
+		anc := bc.GetBlockByNumber(l.Height)
+		if c == nil || anc == nil || c.Height != l.Height || c.BlockHash != anc.Hash() {
+			return fmt.Errorf("late commit proof for block %d does not match the chain", l.Height)
+		}
+		if len(c.Sigs) != types.PopCount(l.Signers) || string(types.SignerBitmap(c, n)) != string(l.Signers) {
+			return fmt.Errorf("late commit proof for block %d does not match its bitmap", l.Height)
+		}
+		for _, sig := range c.Sigs {
+			v := &types.Vote{Type: types.Precommit, Height: l.Height, Round: c.Round, BlockHash: c.BlockHash,
+				Validator: vs.Validators[sig.Index].Address, Sig: sig.Sig}
+			if err := vs.VerifyVote(bc.cfg.ChainID, v); err != nil {
+				return fmt.Errorf("late precommit for block %d: %w", l.Height, err)
+			}
+		}
+	}
+	return nil
+}
 
 // preverifyTxs checks the SLH-DSA signatures of the blocks' transactions in
 // parallel and BEFORE the chain lock is taken. Verify caches a successful
@@ -428,13 +508,17 @@ func (bc *BlockChain) insertLocked(b *types.Block, cert *types.CommitCert) error
 		enc, _ := rlp.EncodeToBytes(ctx.Pending)
 		batch.Put(u64Key(prefPending, epoch), enc)
 	}
-	// Certificate bookkeeping: keep anchors and the head; prune the old head's.
+	// Certificate bookkeeping: keep anchors and the newest LateCommitWindow+1
+	// certificates (later proposers credit late precommits from them); prune
+	// the one that falls out of that window.
 	if cert != nil {
 		enc, _ := rlp.EncodeToBytes(cert)
 		batch.Put(u64Key(prefCert, n), enc)
 	}
-	if p := parent.Number(); p > 0 && !bc.cfg.IsAnchor(p) {
-		batch.Delete(u64Key(prefCert, p))
+	if n > LateCommitWindow+1 {
+		if p := n - LateCommitWindow - 1; !bc.cfg.IsAnchor(p) {
+			batch.Delete(u64Key(prefCert, p))
+		}
 	}
 	if err := bc.writeBlock(batch, b, receipts, nil); err != nil {
 		return err
@@ -601,11 +685,12 @@ func (bc *BlockChain) CheckAvailable(n uint64) error {
 	return nil
 }
 
-// AddLateCommitSig adds a valid precommit that arrived after the head block was
-// committed to the head's stored certificate. Only the head can be extended
-// (its certificate is what the next proposal carries as LastCommit), and only
-// a precommit for the committed hash at any round counts: the certificate is
-// re-keyed to that vote's round only if it is the certificate's own round.
+// AddLateCommitSig adds a valid precommit that arrived after its block was
+// committed to that block's stored certificate, for the head and the
+// LateCommitWindow blocks before it. The head's certificate is what the next
+// proposal carries as LastCommit (ParentSigners); older ones feed the
+// LateSigners of later proposals. The vote must be for the committed hash in
+// the certificate's round.
 func (bc *BlockChain) AddLateCommitSig(v *types.Vote) error {
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
@@ -613,14 +698,21 @@ func (bc *BlockChain) AddLateCommitSig(v *types.Vote) error {
 		return ErrChainClosed
 	}
 	head := bc.head
-	if v.Type != types.Precommit || v.Height != head.Number() || v.BlockHash != head.Hash() {
-		return errors.New("not a precommit for the head block")
+	if v.Type != types.Precommit || v.Height > head.Number() || v.Height+LateCommitWindow < head.Number() {
+		return errors.New("not a precommit for a recent block")
 	}
-	cert := bc.GetCommitCert(head.Number())
+	blk := head
+	if v.Height != head.Number() {
+		blk = bc.GetBlockByNumber(v.Height)
+	}
+	if blk == nil || v.BlockHash != blk.Hash() {
+		return errors.New("precommit is not for the committed block")
+	}
+	cert := bc.GetCommitCert(v.Height)
 	if cert == nil || cert.Round != v.Round {
-		return errors.New("precommit is for another round than the head certificate")
+		return errors.New("precommit is for another round than the certificate")
 	}
-	vs, err := bc.ValidatorSetForEpoch(bc.cfg.EpochOf(head.Number()))
+	vs, err := bc.ValidatorSetForEpoch(bc.cfg.EpochOf(v.Height))
 	if err != nil {
 		return err
 	}
@@ -639,5 +731,5 @@ func (bc *BlockChain) AddLateCommitSig(v *types.Vote) error {
 	cert.Sigs = append(cert.Sigs, types.CommitSig{Index: uint32(idx), Sig: v.Sig})
 	sort.Slice(cert.Sigs, func(i, j int) bool { return cert.Sigs[i].Index < cert.Sigs[j].Index })
 	enc, _ := rlp.EncodeToBytes(cert)
-	return bc.db.Put(u64Key(prefCert, head.Number()), enc)
+	return bc.db.Put(u64Key(prefCert, v.Height), enc)
 }

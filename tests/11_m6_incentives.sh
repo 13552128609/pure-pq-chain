@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # 11 · M6 validator incentives on a live 4-validator network
 #      (bond 100 PQC, 1 PQC minted per epoch, epoch = 20 blocks of 1 s):
-#      fee pool + epoch settlement, a validator that goes offline forfeits its
-#      share (burned), double-sign evidence slashes 10% of the bond and jails.
+#      fee pool + epoch settlement, a validator that goes offline is paid in
+#      proportion to its participation (the rest is burned), double-sign
+#      evidence slashes 10% of the bond and jails.
 . "$(dirname "$0")/lib.sh"
 machine_info; build
 D=$WORK/$NAME; W=$BIN/pqwallet; HTTPBASE=18680; R=http://127.0.0.1:18680
@@ -45,9 +46,12 @@ h=$(head_of $R); check "chain continues with 3/4 (to height $((h+6)))" wait_heig
 start_validator "$D" 3 31800 4
 check "chain passes the end of epoch $E2" wait_height $R $(((E2+1)*EL+1)) 120
 run "$W" validator-status --rpc $R
-expect_eq "offline validator 3 forfeits its epoch-$E2 reward" "$(reward_of "${VADDR[3]}")" "0"
-r=$(reward_of "${VADDR[0]}"); expect_ge "validator 0 still paid for epoch $E2 (wei / 1e9)" "$((${r:-0} / 1000000000))" 1
-expect_ge "burned total > 0 (forfeited share is burned, wei / 1e9)" "$(( $(st | jget 'int(d["burnedTotal"],16)') / 1000000000 ))" 1
+r3=$(reward_of "${VADDR[3]}"); r0=$(reward_of "${VADDR[0]}")
+expect_ge "validator 0 still paid in full for epoch $E2 (wei / 1e9)" "$((${r0:-0} / 1000000000))" 1
+expect_ge "offline validator 3 still paid for the blocks it signed (wei / 1e9)" "$((${r3:-0} / 1000000000))" 1
+# linear pay: the share is reduced by the missed blocks (r3 < r0)
+expect_ge "offline validator 3 paid less than a full share (r0 - r3, wei / 1e9)" "$(( (${r0:-0} - ${r3:-0}) / 1000000000 ))" 1
+expect_ge "burned total > 0 (the unearned part is burned, wei / 1e9)" "$(( $(st | jget 'int(d["burnedTotal"],16)') / 1000000000 ))" 1
 
 step "validator 2 double-signs; anyone submits the evidence"
 h=$(head_of $R)
