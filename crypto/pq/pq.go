@@ -172,7 +172,13 @@ func (k *PrivateKey) Bytes() []byte {
 // Sign produces a hedged (randomized) SLH-DSA signature over msg using
 // domain as the FIPS 205 context string.
 func (k *PrivateKey) Sign(domain string, msg []byte) ([]byte, error) {
-	return slhdsa.SignRandomized(&k.sk, rand.Reader, slhdsa.NewMessage(msg), []byte(domain))
+	return k.signWith(rand.Reader, domain, msg)
+}
+
+// signWith is Sign with the FIPS 205 opt_rand read from r (tests feed the
+// ACVP additionalRandomness through it).
+func (k *PrivateKey) signWith(r io.Reader, domain string, msg []byte) ([]byte, error) {
+	return slhdsa.SignRandomized(&k.sk, r, slhdsa.NewMessage(msg), []byte(domain))
 }
 
 // SignDeterministic produces the deterministic FIPS 205 signature. It is
