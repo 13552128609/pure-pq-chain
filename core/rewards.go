@@ -170,20 +170,64 @@ func settleEpoch(ctx *BlockContext, db *state.StateDB) error {
 	// Forfeited shares and rounding dust are burned, not redistributed.
 	burn(db, types.FeePoolAddress, db.GetBalance(types.FeePoolAddress).ToBig())
 
-	// Release bonds of validators that left the set at the start of this epoch.
-	if e > 0 {
-		prev, err := ctx.ValsetOfEpoch(e - 1)
-		if err != nil {
-			return err
+	return releaseBonds(ctx, db)
+}
+
+// Bond release schedule. A removed validator's bond is paid back only after
+// double-sign evidence about its last active epoch can no longer be
+// submitted (EvidenceMaxAgeEpochs); before, bonds were released one epoch
+// after leaving while evidence stayed valid for two, so a validator could
+// leave and escape slashing. A validator removed before it ever became
+// active (added and removed in the same epoch) signed nothing and gets its
+// bond back at the end of that epoch; before, such a bond was never released.
+//
+// Storage (RewardsAddress): releaseAt[addr] = epoch+1 (0 = not scheduled);
+// per epoch a list releaseN[e], releaseItem[e][i] of addresses to release at
+// the end of epoch e.
+func releaseAtKey(a common.Address) common.Hash { return slot("releaseAt", a[:]) }
+func releaseNKey(e uint64) common.Hash          { return slot("releaseN", u64b(e)) }
+func releaseItemKey(e, i uint64) common.Hash    { return slot("releaseItem", u64b(e), u64b(i)) }
+
+// scheduleBondRelease runs when a removal of addr is accepted in ctx.Epoch.
+func scheduleBondRelease(ctx *BlockContext, db *state.StateDB, addr common.Address) {
+	at := ctx.Epoch // never active: nothing it signed can be evidence
+	if ctx.Valset.Contains(addr) {
+		// Active through ctx.Epoch; evidence about that epoch is accepted
+		// until ctx.Epoch + EvidenceMaxAgeEpochs.
+		at = ctx.Epoch + ctx.Cfg.Rewards.EvidenceMaxAgeEpochs
+	}
+	if prev := getNum(db, types.RewardsAddress, releaseAtKey(addr)).Uint64(); prev > at+1 {
+		at = prev - 1 // an earlier tenure still needs the longer wait
+	}
+	setNum(db, types.RewardsAddress, releaseAtKey(addr), new(big.Int).SetUint64(at+1))
+	n := getNum(db, types.RewardsAddress, releaseNKey(at)).Uint64()
+	db.SetState(types.RewardsAddress, releaseItemKey(at, n), common.BytesToHash(addr[:]))
+	setNum(db, types.RewardsAddress, releaseNKey(at), new(big.Int).SetUint64(n+1))
+}
+
+// releaseBonds pays back the bonds scheduled for the end of ctx.Epoch.
+func releaseBonds(ctx *BlockContext, db *state.StateDB) error {
+	e := ctx.Epoch
+	n := getNum(db, types.RewardsAddress, releaseNKey(e)).Uint64()
+	if n == 0 {
+		return nil
+	}
+	next, err := ctx.Valset.Apply(ctx.Pending) // the set of epoch e+1
+	if err != nil {
+		return err
+	}
+	for i := uint64(0); i < n; i++ {
+		addr := common.BytesToAddress(db.GetState(types.RewardsAddress, releaseItemKey(e, i)).Bytes())
+		if getNum(db, types.RewardsAddress, releaseAtKey(addr)).Uint64() != e+1 {
+			continue // rescheduled to a later epoch, or already released
 		}
-		for _, v := range prev.Validators {
-			if ctx.Valset.Contains(v.Address) {
-				continue
-			}
-			b := getNum(db, types.BondAddress, bondKey(v.Address))
-			move(db, types.BondAddress, v.Address, b)
-			setNum(db, types.BondAddress, bondKey(v.Address), new(big.Int))
+		setNum(db, types.RewardsAddress, releaseAtKey(addr), new(big.Int))
+		if next.Contains(addr) {
+			continue // re-added: the bond backs the new tenure
 		}
+		b := getNum(db, types.BondAddress, bondKey(addr))
+		move(db, types.BondAddress, addr, b)
+		setNum(db, types.BondAddress, bondKey(addr), new(big.Int))
 	}
 	return nil
 }

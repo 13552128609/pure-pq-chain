@@ -162,6 +162,9 @@ func ApplyTransaction(ctx *BlockContext, db *state.StateDB, header *types.Header
 			db.AddBalance(types.BondAddress, value, tracing.BalanceChangeTransfer)
 			addBond(db, change.Validator.Address, value.ToBig())
 		}
+		if change != nil && change.Op == types.ValsetRemove {
+			scheduleBondRelease(ctx, db, change.Validator.Address)
+		}
 	} else {
 		// SLH-DSA surcharge, then the standard Ethereum state transition with
 		// the remaining gas. Base fee is zero, so all fees go to the proposer.

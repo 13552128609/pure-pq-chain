@@ -73,7 +73,7 @@ pqnode --mode pruned --history-blocks 200000 ...   # 或直接指定保留的区
 - 手续费全部进入手续费池 `0x…fa02`（即 EVM 的 coinbase），不再直接归提议者
 - 每块：提议者得到本块手续费的 10%，另加 5% × 区块头 `parentSigners` 位图中收录的签名比例（激励收录父块提交证书）
 - 每个 epoch 末：增发 `--epoch-reward` 进入池子；每个验证者最多得到池子的 1/n，按参与度折算；参与度 < 95% 或处于关押期拿不到，< 50% 标记为不活跃；未发出的部分销毁
-- 保证金 `--bond`（单位 PQC，默认 0）：genesis 验证者由 genesis 铸造进 `0x…fa03`，新增验证者随 valset 交易存入；离开一个 epoch 后退还
+- 保证金 `--bond`（单位 PQC，默认 0）：genesis 验证者由 genesis 铸造进 `0x…fa03`，新增验证者随 valset 交易存入；被移除后，等到其最后在任 epoch 的双签证据有效期（`evidenceMaxAgeEpochs`，默认 2）结束时才退还（防止先退出再逃避罚没）；在生效前就被移除（同一 epoch 内加入又移除）的验证者没签过任何投票，在当前 epoch 末即退还
 - 双签罚没：任何人把两张冲突投票作为证据发往 `0x…fa05`，销毁保证金的 10% 并关押 1 个 epoch（不发奖励，仍在集合中）；证据 2 个 epoch 内有效，重复证据被拒绝
 - 以上比例都可在 genesis 的 `rewards` 中配置；`pqwallet init` / `pqwallet genesis` 支持 `--bond`、`--epoch-reward`、`--epoch`
 - 钱包与 RPC：`pqwallet validator-status`、`pqwallet evidence-submit`、`pq_getValidatorStatus`

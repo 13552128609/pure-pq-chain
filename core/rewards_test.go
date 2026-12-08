@@ -183,28 +183,82 @@ func TestValidatorIncentives(t *testing.T) {
 		t.Fatal("v4 not active in epoch 2")
 	}
 
-	// ---- epoch 2: remove v0 (effective epoch 3); its bond is released at the end of epoch 3.
+	// ---- epoch 2 (17..24): remove v0 (effective epoch 3). v0 double-signs at
+	// height 18. Its bond stays locked while evidence about epoch 2 is still
+	// accepted (EvidenceMaxAgeEpochs = 2: through epoch 4) and is released at
+	// the end of epoch 4 - so evidence submitted in epoch 4 still slashes it.
 	five := append(append([]*pq.PrivateKey{}, v...), v4)
 	rm := &types.ValidatorChange{Op: types.ValsetRemove, Validator: types.ValidatorRecord{Address: v[0].Address()}, Epoch: 2}
 	approve(t, bc, rm, v[1], v[2], v[3], v4)
-	e.block(v[1], five, sysTx(t, bc, e.sys, &e.sysN, types.ValidatorSysAddress, rm, nil))
+	e.block(v[1], five, sysTx(t, bc, e.sys, &e.sysN, types.ValidatorSysAddress, rm, nil)) // 17
+	v0vote := func(h common.Hash) types.Vote {
+		sig, _ := v[0].Sign(types.DomainVote, types.VoteSignBytes(bc.Config().ChainID, types.Prevote, 18, 0, h))
+		return types.Vote{Type: types.Prevote, Height: 18, Round: 0, BlockHash: h, Validator: v[0].Address(), Sig: sig}
+	}
 	for bc.CurrentBlock().Number() < 24 {
 		e.block(v[2], five)
 	}
-	balBefore := e.bal(v[0].Address())
 	rest := []*pq.PrivateKey{v[1], v[2], v[3], v4}
-	for bc.CurrentBlock().Number() < 31 {
+
+	// ---- epoch 3 (25..32): add v5 and remove it again before it ever becomes
+	// active. It signed nothing, so its bond comes back at the end of epoch 3
+	// (before, such a bond was never released).
+	v5 := seedKey(t, pq.AlgSLHDSASHAKE128f, 6)
+	add5 := &types.ValidatorChange{Op: types.ValsetAdd, Validator: record(v5), Epoch: 3}
+	approve(t, bc, add5, v[1], v[2], v[3])
+	rm5 := &types.ValidatorChange{Op: types.ValsetRemove, Validator: types.ValidatorRecord{Address: v5.Address()}, Epoch: 3}
+	approve(t, bc, rm5, v[1], v[2], v[3])
+	e.block(v[1], rest, sysTx(t, bc, e.sys, &e.sysN, types.ValidatorSysAddress, add5, ether(100))) // 25
+	e.block(v[2], rest, sysTx(t, bc, e.sys, &e.sysN, types.ValidatorSysAddress, rm5, nil))         // 26
+	if got := e.num(types.BondAddress, bondKey(v5.Address())); got.Cmp(ether(100)) != 0 {
+		t.Fatalf("v5 bond %s", got)
+	}
+	for bc.CurrentBlock().Number() < 32 {
+		e.block(v[3], rest)
+	}
+	if got := e.bal(v5.Address()); got.Cmp(ether(100)) != 0 {
+		t.Fatalf("v5 (added and removed in one epoch) got %s back, want its 100 PQC bond", got)
+	}
+	if e.num(types.BondAddress, bondKey(v5.Address())).Sign() != 0 {
+		t.Fatal("v5 bond slot not cleared")
+	}
+	if bc.CurrentValidators().Contains(v5.Address()) {
+		t.Fatal("v5 must not be active")
+	}
+
+	// ---- epoch 4 (33..40): v0 left at the end of epoch 2, but its bond is
+	// still locked, and evidence about height 18 slashes it.
+	if e.num(types.BondAddress, bondKey(v[0].Address())).Cmp(ether(100)) != 0 {
+		t.Fatal("v0 bond released while evidence about its last epoch is still valid")
+	}
+	ev0 := types.DoubleSignEvidence{A: v0vote(common.Hash{1}), B: v0vote(common.Hash{2})}
+	if b := e.block(v[1], rest, sysTx(t, bc, e.sys, &e.sysN, types.EvidenceAddress, &ev0, nil)); len(b.Transactions()) != 2 { // 33
+		t.Fatal("evidence against a departed validator not included")
+	}
+	if got := e.num(types.BondAddress, bondKey(v[0].Address())); got.Cmp(ether(90)) != 0 {
+		t.Fatalf("departed v0 bond after slash = %s, want 90", got)
+	}
+	balBefore := e.bal(v[0].Address())
+	for bc.CurrentBlock().Number() < 39 {
 		e.block(v[1], rest)
 		if e.num(types.BondAddress, bondKey(v[0].Address())).Sign() == 0 {
-			t.Fatal("bond released before the end of the epoch after removal")
+			t.Fatal("bond released before the evidence window closed")
 		}
 	}
-	e.block(v[1], rest) // 32 = end of epoch 3
+	e.block(v[1], rest) // 40 = end of epoch 4
 	if e.num(types.BondAddress, bondKey(v[0].Address())).Sign() != 0 {
 		t.Fatal("bond not released")
 	}
-	if got := new(big.Int).Sub(e.bal(v[0].Address()), balBefore); got.Cmp(ether(100)) != 0 {
-		t.Fatalf("v0 received %s back, want its 100 PQC bond", got)
+	if got := new(big.Int).Sub(e.bal(v[0].Address()), balBefore); got.Cmp(ether(90)) != 0 {
+		t.Fatalf("v0 received %s back, want its remaining 90 PQC bond", got)
+	}
+	// The bond account holds exactly the bonds still owed.
+	owed := new(big.Int)
+	for _, k := range append(append([]*pq.PrivateKey{}, v...), v4, v5) {
+		owed.Add(owed, e.num(types.BondAddress, bondKey(k.Address())))
+	}
+	if got := e.bal(types.BondAddress); got.Cmp(owed) != 0 {
+		t.Fatalf("bond account %s, sum of bond slots %s", got, owed)
 	}
 }
 
