@@ -348,6 +348,9 @@ func (bc *BlockChain) verifyLateSigners(b *types.Block, requireSeal bool) error 
 // every signature) finds them done: a full 4 MB block holds ~500 txs at
 // ~1.4 ms each, which used to be ~0.75 s with the write lock held, per
 // block. Failures are not cached and are reported by the normal execution.
+// preverifyHook, if set (tests), is told how many signatures preverifyTxs checks.
+var preverifyHook func(n int)
+
 func (bc *BlockChain) preverifyTxs(blocks ...*types.Block) {
 	var txs []*types.Transaction
 	for _, b := range blocks {
@@ -355,6 +358,9 @@ func (bc *BlockChain) preverifyTxs(blocks ...*types.Block) {
 	}
 	if len(txs) == 0 {
 		return
+	}
+	if preverifyHook != nil {
+		preverifyHook(len(txs))
 	}
 	workers := min(runtime.NumCPU(), len(txs))
 	var next atomic.Int64
@@ -377,36 +383,73 @@ func (bc *BlockChain) preverifyTxs(blocks ...*types.Block) {
 
 // InsertBlock validates b together with its commit certificate and makes
 // it the new head.
+//
+// Order matters for DoS resistance: everything cheap (does b extend the
+// head?) and the certificate (a few signatures) is checked first, under the
+// read lock; only a block that 2/3 of the validators committed gets its
+// transactions' signatures verified (up to ~500 per block), outside any
+// lock; then the write lock is taken and the head re-checked.
 func (bc *BlockChain) InsertBlock(b *types.Block, cert *types.CommitCert) error {
+	bc.mu.RLock()
+	head, err := bc.checkBlockLocked(b, cert)
+	bc.mu.RUnlock()
+	if err != nil {
+		return err
+	}
 	bc.preverifyTxs(b)
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
 	if bc.closed {
 		return ErrChainClosed
 	}
-	if known := bc.knownLocked(b); known {
-		return ErrKnownBlock
+	if bc.head != head { // the head moved meanwhile: decide again
+		if _, err := bc.checkBlockLocked(b, cert); err != nil {
+			return err
+		}
+	}
+	return bc.insertLocked(b, cert)
+}
+
+// checkBlockLocked runs InsertBlock's checks short of executing b and
+// returns the head they were made against. Callers hold bc.mu (read or write).
+func (bc *BlockChain) checkBlockLocked(b *types.Block, cert *types.CommitCert) (*types.Block, error) {
+	if bc.closed {
+		return nil, ErrChainClosed
+	}
+	head := bc.head
+	if bc.knownLocked(b) {
+		return nil, ErrKnownBlock
+	}
+	if b.Number() != head.Number()+1 || b.ParentHash() != head.Hash() {
+		return nil, fmt.Errorf("block %d does not extend the head %d", b.Number(), head.Number())
 	}
 	vs, err := bc.ValidatorSetForEpoch(bc.cfg.EpochOf(b.Number()))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := vs.VerifyCommit(bc.cfg.ChainID, b.Number(), b.Hash(), cert); err != nil {
-		return err
+		return nil, err
 	}
-	return bc.insertLocked(b, cert)
+	return head, nil
 }
 
 // InsertChain imports a contiguous run of committed blocks whose LAST block
 // carries a certificate; earlier blocks are authenticated through the
 // parent-hash chain (their own certificates may have been pruned). The run
-// must not cross an epoch boundary except at its very end.
+// must not cross an epoch boundary except at its very end. As in
+// InsertBlock, the run's shape and its certificate are checked before any
+// transaction signature.
 func (bc *BlockChain) InsertChain(run []types.BlockAndCert) (int, error) {
-	blocks := make([]*types.Block, 0, len(run))
-	for _, x := range run {
-		if x.Block != nil {
-			blocks = append(blocks, x.Block)
-		}
+	bc.mu.RLock()
+	head := bc.head
+	todo, certs, err := bc.checkRunLocked(run)
+	bc.mu.RUnlock()
+	if err != nil || len(todo) == 0 {
+		return 0, err
+	}
+	blocks := make([]*types.Block, len(todo))
+	for i, x := range todo {
+		blocks[i] = x.Block
 	}
 	bc.preverifyTxs(blocks...)
 	bc.mu.Lock()
@@ -414,52 +457,76 @@ func (bc *BlockChain) InsertChain(run []types.BlockAndCert) (int, error) {
 	if bc.closed {
 		return 0, ErrChainClosed
 	}
+	if bc.head != head { // the head moved meanwhile: decide again
+		if todo, certs, err = bc.checkRunLocked(run); err != nil || len(todo) == 0 {
+			return 0, err
+		}
+	}
+	for i, x := range todo {
+		if err := bc.insertLocked(x.Block, certs[i]); err != nil {
+			return i, err
+		}
+	}
+	return len(todo), nil
+}
+
+// checkRunLocked validates a sync run without executing it: it drops the
+// blocks we already have and checks contiguity from the head, parent links,
+// the epoch rule and the final certificate. It returns the blocks to insert
+// and, for each, the certificate to store (nil for an absent or invalid
+// intermediate one). Callers hold bc.mu (read or write).
+func (bc *BlockChain) checkRunLocked(run []types.BlockAndCert) ([]types.BlockAndCert, []*types.CommitCert, error) {
+	if bc.closed {
+		return nil, nil, ErrChainClosed
+	}
+	for _, x := range run {
+		if x.Block == nil {
+			return nil, nil, errors.New("sync run contains an empty entry")
+		}
+	}
 	// Skip blocks we already have.
 	for len(run) > 0 && run[0].Block.Number() <= bc.head.Number() {
 		if !bc.knownLocked(run[0].Block) {
-			return 0, errors.New("sync run conflicts with local chain")
+			return nil, nil, errors.New("sync run conflicts with local chain")
 		}
 		run = run[1:]
 	}
 	if len(run) == 0 {
-		return 0, nil
+		return nil, nil, nil
 	}
 	last := run[len(run)-1]
 	if last.Cert == nil {
-		return 0, errors.New("sync run must end with a commit certificate")
+		return nil, nil, errors.New("sync run must end with a commit certificate")
 	}
 	epoch := bc.cfg.EpochOf(run[0].Block.Number())
 	if bc.cfg.EpochOf(last.Block.Number()) != epoch {
-		return 0, errors.New("sync run crosses an epoch boundary")
+		return nil, nil, errors.New("sync run crosses an epoch boundary")
 	}
-	for i, bc2 := range run {
-		want := bc.head.Number() + 1 + uint64(i)
-		if bc2.Block.Number() != want {
-			return 0, errors.New("sync run is not contiguous")
+	parent := bc.head.Hash()
+	for i, x := range run {
+		if x.Block.Number() != bc.head.Number()+1+uint64(i) {
+			return nil, nil, errors.New("sync run is not contiguous")
 		}
-		if i > 0 && bc2.Block.ParentHash() != run[i-1].Block.Hash() {
-			return 0, errors.New("sync run has a broken parent link")
+		if x.Block.ParentHash() != parent {
+			return nil, nil, errors.New("sync run has a broken parent link")
 		}
+		parent = x.Block.Hash()
 	}
 	vs, err := bc.ValidatorSetForEpoch(epoch)
 	if err != nil {
-		return 0, err
+		return nil, nil, err
 	}
 	if err := vs.VerifyCommit(bc.cfg.ChainID, last.Block.Number(), last.Block.Hash(), last.Cert); err != nil {
-		return 0, err
+		return nil, nil, err
 	}
+	certs := make([]*types.CommitCert, len(run))
 	for i, x := range run {
-		cert := x.Cert
-		if cert != nil && i != len(run)-1 {
-			if vs.VerifyCommit(bc.cfg.ChainID, x.Block.Number(), x.Block.Hash(), cert) != nil {
-				cert = nil // do not store an invalid intermediate certificate
-			}
-		}
-		if err := bc.insertLocked(x.Block, cert); err != nil {
-			return i, err
+		certs[i] = x.Cert
+		if x.Cert != nil && i != len(run)-1 && vs.VerifyCommit(bc.cfg.ChainID, x.Block.Number(), x.Block.Hash(), x.Cert) != nil {
+			certs[i] = nil // do not store an invalid intermediate certificate
 		}
 	}
-	return len(run), nil
+	return run, certs, nil
 }
 
 func (bc *BlockChain) knownLocked(b *types.Block) bool {

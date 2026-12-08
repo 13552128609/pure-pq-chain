@@ -95,3 +95,58 @@ func TestPreverifyTxs(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A block or sync run whose certificate is forged, or that does not extend
+// the head, must be rejected before any transaction signature is checked
+// (each costs ~1.4 ms; a 4 MB block holds ~500): otherwise any public peer
+// could make a node burn CPU with garbage blocks.
+func TestNoTxVerificationBeforeCertificate(t *testing.T) {
+	val := seedKey(t, pq.AlgSLHDSASHAKE128f, 1)
+	alice := seedKey(t, pq.AlgSLHDSASHAKE128s, 2)
+	db, _ := OpenDatabase("")
+	bc, _ := NewBlockChain(db, testGenesis(val, alice.Address()))
+	var verified int
+	preverifyHook = func(n int) { verified += n }
+	defer func() { preverifyHook = nil }()
+
+	txs := []*types.Transaction{transfer(t, alice, 0, common.Address{9}, big.NewInt(1))}
+	res, err := bc.BuildBlock(bc.CurrentBlock().Time()+1, txs, val)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := func() *types.Block { // as received from the network: nothing cached
+		enc, _ := rlp.EncodeToBytes(res.Block)
+		b := new(types.Block)
+		rlp.DecodeBytes(enc, b)
+		return b
+	}
+	good := certify(t, bc, res.Block, val)
+	forged := &types.CommitCert{Height: good.Height, Round: good.Round, BlockHash: good.BlockHash,
+		Sigs: []types.CommitSig{{Index: 0, Sig: append([]byte{0}, good.Sigs[0].Sig[1:]...)}}}
+
+	if err := bc.InsertBlock(fresh(), forged); err == nil {
+		t.Fatal("forged certificate accepted")
+	}
+	if _, err := bc.InsertChain([]types.BlockAndCert{{Block: fresh(), Cert: forged}}); err == nil {
+		t.Fatal("run with forged certificate accepted")
+	}
+	// A run that does not start at the head (gap) and one with a broken link.
+	gap := types.NewBlock(&types.Header{Number: 2, ParentHash: res.Block.Hash()}, txs)
+	if _, err := bc.InsertChain([]types.BlockAndCert{{Block: gap, Cert: forged}}); err == nil {
+		t.Fatal("non-contiguous run accepted")
+	}
+	stray := types.NewBlock(&types.Header{Number: 1, ParentHash: common.Hash{1}}, txs)
+	if err := bc.InsertBlock(stray, forged); err == nil {
+		t.Fatal("block not extending the head accepted")
+	}
+	if verified != 0 {
+		t.Fatalf("%d transaction signatures checked for blocks that were rejected anyway", verified)
+	}
+	// With a valid certificate the transactions are verified, once.
+	if err := bc.InsertBlock(fresh(), good); err != nil {
+		t.Fatal(err)
+	}
+	if verified != len(txs) {
+		t.Fatalf("valid block: %d signatures pre-verified, want %d", verified, len(txs))
+	}
+}
