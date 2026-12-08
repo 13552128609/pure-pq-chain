@@ -47,6 +47,7 @@ type Engine struct {
 	log      *slog.Logger
 	events   chan interface{} // network messages (may drop under overload)
 	timeouts chan interface{} // timers and start events (never dropped)
+	stopped  chan struct{}    // closed when Run returns; pending timers then give up
 	seen     sync.Map         // hash of a VERIFIED message -> struct{}: skip duplicates
 
 	// curHeight/curRound mirror height/round for the network goroutines
@@ -115,7 +116,7 @@ func New(cfg Config) *Engine {
 		cfg.Broadcast = func(interface{}) {}
 	}
 	return &Engine{cfg: cfg, chain: cfg.Chain, log: cfg.Logger,
-		events: make(chan interface{}, 4096), timeouts: make(chan interface{}, 64)}
+		events: make(chan interface{}, 4096), timeouts: make(chan interface{}, 64), stopped: make(chan struct{})}
 }
 
 // Status returns the current consensus position.
@@ -224,11 +225,17 @@ func (e *Engine) post(ev interface{}) {
 // after delivers ev on the timeout channel; timers are never dropped (a lost
 // timeout could stall a round forever).
 func (e *Engine) after(d time.Duration, ev interface{}) {
-	time.AfterFunc(d, func() { e.timeouts <- ev })
+	time.AfterFunc(d, func() {
+		select {
+		case e.timeouts <- ev:
+		case <-e.stopped: // engine gone: do not block this timer goroutine forever
+		}
+	})
 }
 
 // Run drives consensus until ctx is cancelled.
 func (e *Engine) Run(ctx context.Context) {
+	defer close(e.stopped)
 	heads := e.chain.SubscribeChainHead()
 	tick := time.NewTicker(e.cfg.Rebroadcast)
 	defer tick.Stop()

@@ -4,7 +4,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
 	"sort"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -239,6 +242,7 @@ func (bc *BlockChain) execute(b *types.Block, parent *types.Block, ctx *BlockCon
 // seal, transactions, state root) without writing anything. Validators run
 // it before prevoting.
 func (bc *BlockChain) ValidateProposal(b *types.Block) error {
+	bc.preverifyTxs(b)
 	bc.mu.RLock()
 	defer bc.mu.RUnlock()
 	parent := bc.head
@@ -258,11 +262,48 @@ func (bc *BlockChain) ValidateProposal(b *types.Block) error {
 
 // ---------------------------------------------------------------- insertion
 
+// preverifyTxs checks the SLH-DSA signatures of the blocks' transactions in
+// parallel and BEFORE the chain lock is taken. Verify caches a successful
+// result in the transaction, so execution under the lock (which still checks
+// every signature) finds them done: a full 4 MB block holds ~500 txs at
+// ~1.4 ms each, which used to be ~0.75 s with the write lock held, per
+// block. Failures are not cached and are reported by the normal execution.
+func (bc *BlockChain) preverifyTxs(blocks ...*types.Block) {
+	var txs []*types.Transaction
+	for _, b := range blocks {
+		txs = append(txs, b.Transactions()...)
+	}
+	if len(txs) == 0 {
+		return
+	}
+	workers := min(runtime.NumCPU(), len(txs))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(txs) {
+					return
+				}
+				txs[i].Verify(bc.cfg.ChainID)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
 // InsertBlock validates b together with its commit certificate and makes
 // it the new head.
 func (bc *BlockChain) InsertBlock(b *types.Block, cert *types.CommitCert) error {
+	bc.preverifyTxs(b)
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
+	if bc.closed {
+		return ErrChainClosed
+	}
 	if known := bc.knownLocked(b); known {
 		return ErrKnownBlock
 	}
@@ -281,8 +322,18 @@ func (bc *BlockChain) InsertBlock(b *types.Block, cert *types.CommitCert) error 
 // parent-hash chain (their own certificates may have been pruned). The run
 // must not cross an epoch boundary except at its very end.
 func (bc *BlockChain) InsertChain(run []types.BlockAndCert) (int, error) {
+	blocks := make([]*types.Block, 0, len(run))
+	for _, x := range run {
+		if x.Block != nil {
+			blocks = append(blocks, x.Block)
+		}
+	}
+	bc.preverifyTxs(blocks...)
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
+	if bc.closed {
+		return 0, ErrChainClosed
+	}
 	// Skip blocks we already have.
 	for len(run) > 0 && run[0].Block.Number() <= bc.head.Number() {
 		if !bc.knownLocked(run[0].Block) {
@@ -393,7 +444,7 @@ func (bc *BlockChain) insertLocked(b *types.Block, cert *types.CommitCert) error
 		return err
 	}
 	bc.pruned.Store(pruned)
-	bc.head = b
+	bc.setHead(b)
 	if bc.cfg.IsEpochEnd(n) {
 		bc.pending = nil
 	} else {
@@ -558,6 +609,9 @@ func (bc *BlockChain) CheckAvailable(n uint64) error {
 func (bc *BlockChain) AddLateCommitSig(v *types.Vote) error {
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
+	if bc.closed {
+		return ErrChainClosed
+	}
 	head := bc.head
 	if v.Type != types.Precommit || v.Height != head.Number() || v.BlockHash != head.Hash() {
 		return errors.New("not a precommit for the head block")

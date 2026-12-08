@@ -28,13 +28,13 @@ var (
 	keyHead     = []byte("pq/head")
 	keyGenesis  = []byte("pq/genesis")
 	keyPruned   = []byte("pq/pruned") // highest block number whose history was deleted (absent = none)
-	prefNum     = []byte("pq/n/") // num -> hash
-	prefBlock   = []byte("pq/b/") // hash -> block rlp
-	prefReceipt = []byte("pq/r/") // hash -> receipts rlp
-	prefTxLoc   = []byte("pq/t/") // txhash -> (blockhash, index)
-	prefCert    = []byte("pq/c/") // num -> commit certificate rlp
-	prefValset  = []byte("pq/v/") // epoch -> validator set rlp
-	prefPending = []byte("pq/p/") // epoch -> pending validator changes rlp
+	prefNum     = []byte("pq/n/")     // num -> hash
+	prefBlock   = []byte("pq/b/")     // hash -> block rlp
+	prefReceipt = []byte("pq/r/")     // hash -> receipts rlp
+	prefTxLoc   = []byte("pq/t/")     // txhash -> (blockhash, index)
+	prefCert    = []byte("pq/c/")     // num -> commit certificate rlp
+	prefValset  = []byte("pq/v/")     // epoch -> validator set rlp
+	prefPending = []byte("pq/p/")     // epoch -> pending validator changes rlp
 )
 
 func u64Key(p []byte, n uint64) []byte {
@@ -67,16 +67,18 @@ type BlockChain struct {
 	sdb     state.Database
 
 	mu        sync.RWMutex
-	head      *types.Block
+	head      *types.Block                // guarded by mu
+	headPtr   atomic.Pointer[types.Block] // same block, for lock-free readers
+	closed    bool                        // guarded by mu
 	evmConfig *params.ChainConfig
 	retention uint64 // 0 = archive; otherwise keep bodies of the newest N blocks
 	// pruned is the highest block whose body/receipts/certificate were
 	// deleted (0 = none); blocks 1..pruned are gone. Persisted in keyPruned,
 	// so it stays true when the retention setting changes between restarts.
-	pruned atomic.Uint64
-	vsMu   sync.Mutex
-	valsets   map[uint64]*ValidatorSet // epoch -> set (cache of prefValset), guarded by vsMu
-	pending   []types.ValidatorChange  // accepted changes in the head's epoch
+	pruned  atomic.Uint64
+	vsMu    sync.Mutex
+	valsets map[uint64]*ValidatorSet // epoch -> set (cache of prefValset), guarded by vsMu
+	pending []types.ValidatorChange  // accepted changes in the head's epoch
 
 	subMu sync.Mutex
 	subs  []chan ChainHeadEvent
@@ -137,7 +139,7 @@ func NewBlockChain(db ethdb.Database, g *Genesis) (*BlockChain, error) {
 		if err := db.Put(keyGenesis, gjson); err != nil {
 			return nil, err
 		}
-		bc.head = gb
+		bc.setHead(gb)
 		return bc, nil
 	}
 	stored, _ := db.Get(keyGenesis)
@@ -148,7 +150,7 @@ func NewBlockChain(db ethdb.Database, g *Genesis) (*BlockChain, error) {
 	if head == nil {
 		return nil, errors.New("head block missing from database")
 	}
-	bc.head = head
+	bc.setHead(head)
 	if err := bc.loadPending(); err != nil {
 		return nil, err
 	}
@@ -182,17 +184,31 @@ func (bc *BlockChain) loadPruned() {
 func (bc *BlockChain) Config() *Config   { return bc.cfg }
 func (bc *BlockChain) Genesis() *Genesis { return bc.genesis }
 
-// Close flushes and closes the database.
+// ErrChainClosed is returned by writes after Close.
+var ErrChainClosed = errors.New("blockchain is closed")
+
+// Close waits for any insertion in progress, then flushes and closes the
+// database. Later insertions fail with ErrChainClosed instead of writing to
+// a closed store.
 func (bc *BlockChain) Close() error {
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
+	if bc.closed {
+		return nil
+	}
+	bc.closed = true
 	bc.tdb.Close()
 	return bc.db.Close()
 }
 
-// CurrentBlock returns the head block.
-func (bc *BlockChain) CurrentBlock() *types.Block {
-	bc.mu.RLock()
-	defer bc.mu.RUnlock()
-	return bc.head
+// CurrentBlock returns the head block. It takes no lock, so RPC reads and
+// the consensus engine are never stalled behind a long insertion.
+func (bc *BlockChain) CurrentBlock() *types.Block { return bc.headPtr.Load() }
+
+// setHead records b as the head; callers hold bc.mu (or are the constructor).
+func (bc *BlockChain) setHead(b *types.Block) {
+	bc.head = b
+	bc.headPtr.Store(b)
 }
 
 // StateAt opens the state for the given root.
