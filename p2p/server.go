@@ -464,10 +464,35 @@ func (s *Server) handle(p *Peer, code byte, payload []byte) error {
 		if p.blocksQueued.Load() >= maxQueuedBlockResponses {
 			return errProtocol
 		}
+		run := s.chain.SyncRange(m.From, MaxFrameSize-1024*1024)
+		if m.Count > 0 && uint64(len(run)) > m.Count {
+			run = run[:m.Count]
+		}
 		p.blocksQueued.Add(1)
-		if !p.send(msgBlocks, s.chain.SyncRange(m.From, MaxFrameSize-1024*1024)) {
+		if !p.send(msgBlocks, run) {
 			p.blocksQueued.Add(-1)
 		}
+
+	case msgGetHeaders:
+		var m getHeadersMsg
+		if rlp.DecodeBytes(payload, &m) != nil {
+			return errProtocol
+		}
+		if p.blocksQueued.Load() >= maxQueuedBlockResponses {
+			return errProtocol
+		}
+		hs, cert := s.chain.SyncHeaders(m.From)
+		p.blocksQueued.Add(1)
+		if !p.send(msgHeaders, &headersMsg{Headers: hs, Cert: cert}) {
+			p.blocksQueued.Add(-1)
+		}
+
+	case msgHeaders:
+		var m headersMsg
+		if rlp.DecodeBytes(payload, &m) != nil || len(m.Headers) > core.MaxSyncHeaders {
+			return errProtocol
+		}
+		return s.onHeaders(p, &m)
 
 	case msgBlocks:
 		var run []types.BlockAndCert
@@ -539,23 +564,37 @@ func (s *Server) handle(p *Peer, code byte, payload []byte) error {
 	return nil
 }
 
-// syncState tracks the single in-flight block download.
+// Header-first sync (see core/sync.go). One download runs at a time:
+//
+//	idle --GetHeaders--> headers --verified--> GetBlocks --> bodies
+//	                                                            | each block imported on arrival
+//	        (more of the target: GetBlocks again; target done: next headers)
+//
+// A peer that answers with headers that do not verify, bodies that do not
+// match the authenticated headers, or no bodies for headers it served, or
+// that does not answer in time, is banned from serving sync for
+// syncBanTime. The ban is keyed by node ID for trusted peers and by IP for
+// public ones, so reconnecting does not lift it.
+
+type syncPhase int
+
+const (
+	syncIdle syncPhase = iota
+	syncHeaders
+	syncBodies
+)
+
+const syncTimeout = 15 * time.Second
+
+// syncState tracks the single in-flight download.
 type syncState struct {
 	mu       sync.Mutex
 	peer     *Peer
-	buf      []types.BlockAndCert // downloaded, waiting for a run-ending certificate
-	bufBytes int                  // encoded size of buf
-	inflight bool
+	phase    syncPhase
+	target   *core.SyncTarget // authenticated headers being filled in (syncBodies)
 	deadline time.Time
+	bans     map[string]time.Time // sync-ban key -> until
 }
-
-// Limits on blocks buffered during sync before a certificate proves them.
-// A certificate is kept at least every CertInterval blocks, so an honest peer
-// never makes us hold more than one interval plus one response.
-const (
-	maxSyncBufBlocks = 2 * core.CertInterval
-	maxSyncBufBytes  = core.CertInterval*core.MaxBlockSize + MaxFrameSize
-)
 
 func (s *Server) status() *statusMsg {
 	head := s.chain.CurrentBlock()
@@ -565,168 +604,210 @@ func (s *Server) status() *statusMsg {
 // canServe reports whether p still stores block n (pruned nodes expire history).
 func canServe(p *Peer, n uint64) bool { return p.Head() >= n && p.oldest.Load() <= n }
 
+// syncKey identifies a peer for sync bans across reconnections.
+func syncKey(p *Peer) string {
+	if p.trusted {
+		return "id:" + p.id.Hex()
+	}
+	if a, ok := p.addr.(*net.TCPAddr); ok {
+		return "ip:" + a.IP.String()
+	}
+	return "addr:" + p.addr.String()
+}
+
+func (s *Server) syncBannedLocked(p *Peer) bool {
+	until, ok := s.sync.bans[syncKey(p)]
+	if ok && time.Now().After(until) {
+		delete(s.sync.bans, syncKey(p))
+		return false
+	}
+	return ok
+}
+
+// banSyncLocked bans p from serving sync and resets the download.
+func (s *Server) banSyncLocked(p *Peer, why string) {
+	if s.sync.bans == nil {
+		s.sync.bans = map[string]time.Time{}
+	}
+	s.sync.bans[syncKey(p)] = time.Now().Add(syncBanTime)
+	s.log.Warn("sync: peer banned from serving sync", "peer", p.String(), "reason", why, "for", syncBanTime)
+	if s.sync.peer == p {
+		s.sync.phase, s.sync.target, s.sync.peer = syncIdle, nil, nil
+	}
+}
+
 // syncWith starts downloading from p if it is ahead and no sync is running.
-// If p has already expired the blocks we need, another peer that still has
-// them (e.g. an archive node) is used instead.
+// If p is banned or no longer stores the blocks we need, another peer is used.
 func (s *Server) syncWith(p *Peer) {
 	s.sync.mu.Lock()
 	defer s.sync.mu.Unlock()
-	if s.sync.inflight {
+	if s.sync.phase != syncIdle {
 		if time.Now().Before(s.sync.deadline) {
 			return
 		}
-		// The current sync peer did not answer in time: it may be advertising
-		// a head it does not have. Do not use it again for a while.
+		// The sync peer did not answer in time (it may advertise a head it
+		// does not have): do not use it again for a while.
 		if q := s.sync.peer; q != nil {
-			q.syncBanUntil.Store(time.Now().Add(syncBanTime).UnixNano())
-			s.log.Warn("sync: peer did not deliver blocks in time", "peer", q.String())
+			s.banSyncLocked(q, "did not answer in time")
 		}
-		s.sync.inflight = false
-		s.sync.buf, s.sync.bufBytes = nil, 0
+		s.sync.phase, s.sync.target, s.sync.peer = syncIdle, nil, nil
 	}
 	head := s.chain.CurrentBlock().Number()
 	if p.Head() <= head {
 		return
 	}
-	if p.syncBanned() || !canServe(p, head+1+uint64(len(s.sync.buf))) {
-		alt := s.pickSyncPeer(head + 1)
+	if s.syncBannedLocked(p) || !canServe(p, head+1) {
+		alt := s.pickSyncPeerLocked(head + 1)
 		if alt == nil {
-			s.log.Warn("no connected peer still stores the blocks we need; connect to an archive node",
-				"from", head+1, "peer", p.String(), "peerOldest", p.oldest.Load())
+			if !s.syncBannedLocked(p) {
+				s.log.Warn("no connected peer still stores the blocks we need; connect to an archive node",
+					"from", head+1, "peer", p.String(), "peerOldest", p.oldest.Load())
+			}
 			return
 		}
 		p = alt
 	}
-	if s.sync.peer != p {
-		s.sync.buf, s.sync.bufBytes = nil, 0
-	}
 	s.sync.peer = p
-	s.requestNextLocked(head)
+	s.requestHeadersLocked()
 }
 
-// pickSyncPeer returns the peer with the highest head that still stores block n.
-func (s *Server) pickSyncPeer(n uint64) *Peer {
+// pickSyncPeerLocked returns a peer that is not banned and still stores
+// block n, preferring trusted links (authenticated, few) over public ones,
+// then the highest head.
+func (s *Server) pickSyncPeerLocked(n uint64) *Peer {
 	var best *Peer
 	for _, q := range s.Peers() {
-		if !q.syncBanned() && canServe(q, n) && (best == nil || q.Head() > best.Head()) {
+		if s.syncBannedLocked(q) || !canServe(q, n) {
+			continue
+		}
+		if best == nil || (q.trusted && !best.trusted) || (q.trusted == best.trusted && q.Head() > best.Head()) {
 			best = q
 		}
 	}
 	return best
 }
 
-func (s *Server) requestNextLocked(head uint64) {
-	from := head + 1 + uint64(len(s.sync.buf))
-	s.sync.inflight = true
-	s.sync.deadline = time.Now().Add(15 * time.Second)
-	s.log.Debug("sync request", "peer", s.sync.peer.String(), "from", from, "target", s.sync.peer.Head())
-	s.sync.peer.send(msgGetBlocks, &getBlocksMsg{From: from, Count: maxBlocksPerReq})
+func (s *Server) requestHeadersLocked() {
+	from := s.chain.CurrentBlock().Number() + 1
+	s.sync.phase, s.sync.target = syncHeaders, nil
+	s.sync.deadline = time.Now().Add(syncTimeout)
+	s.log.Debug("sync: request headers", "peer", s.sync.peer.String(), "from", from, "target", s.sync.peer.Head())
+	s.sync.peer.send(msgGetHeaders, &getHeadersMsg{From: from})
 }
 
-// onBlocks buffers a downloaded run and imports every prefix that ends with
-// a commit certificate (earlier blocks are proven through parent hashes).
-func (s *Server) onBlocks(p *Peer, run []types.BlockAndCert) error {
+func (s *Server) requestBodiesLocked() {
+	head := s.chain.CurrentBlock().Number()
+	s.sync.phase = syncBodies
+	s.sync.deadline = time.Now().Add(syncTimeout)
+	s.sync.peer.send(msgGetBlocks, &getBlocksMsg{From: head + 1, Count: s.sync.target.To() - head})
+}
+
+// continueLocked moves on after progress: more bodies for the current
+// target, the next header run, or idle.
+func (s *Server) continueLocked() {
+	head := s.chain.CurrentBlock().Number()
+	if s.sync.target != nil && head < s.sync.target.To() {
+		s.requestBodiesLocked()
+		return
+	}
+	s.sync.phase, s.sync.target = syncIdle, nil
+	p := s.sync.peer
+	if p == nil || s.syncBannedLocked(p) || !canServe(p, head+1) {
+		if p = s.pickSyncPeerLocked(head + 1); p == nil {
+			s.sync.peer = nil
+			return
+		}
+		s.sync.peer = p
+	}
+	if p.Head() > head {
+		s.requestHeadersLocked()
+	}
+}
+
+// onHeaders handles a header response: verify it against the head and the
+// certificate, then fetch the bodies.
+func (s *Server) onHeaders(p *Peer, m *headersMsg) error {
 	s.sync.mu.Lock()
 	defer s.sync.mu.Unlock()
-	if p != s.sync.peer || !s.sync.inflight {
-		return nil // unsolicited
-	}
-	s.sync.inflight = false
-	if len(run) == 0 {
-		// The peer no longer has these blocks: remember that and try another.
-		from := s.chain.CurrentBlock().Number() + 1 + uint64(len(s.sync.buf))
-		if p.oldest.Load() <= from {
-			p.oldest.Store(from + 1)
-		}
-		s.sync.buf, s.sync.bufBytes = nil, 0
-		if alt := s.pickSyncPeer(s.chain.CurrentBlock().Number() + 1); alt != nil {
-			s.sync.peer = alt
-			s.requestNextLocked(s.chain.CurrentBlock().Number())
-		}
-		return nil
+	if p != s.sync.peer || s.sync.phase != syncHeaders {
+		return nil // unsolicited or late
 	}
 	head := s.chain.CurrentBlock().Number()
-	// Drop what we already have (another path may have advanced the head).
-	for len(s.sync.buf) > 0 && s.sync.buf[0].Block.Number() <= head {
-		s.sync.buf = s.sync.buf[1:]
-	}
-	want := head + 1 + uint64(len(s.sync.buf))
-	for len(run) > 0 && run[0].Block.Number() < want {
-		run = run[1:]
-	}
-	if len(run) == 0 || run[0].Block.Number() != want {
-		s.sync.buf, s.sync.bufBytes = nil, 0
+	if len(m.Headers) == 0 {
+		// The peer no longer has these blocks (pruned): remember that and
+		// try another peer.
+		if p.oldest.Load() <= head+1 {
+			p.oldest.Store(head + 2)
+		}
+		s.sync.phase, s.sync.peer = syncIdle, nil
+		if alt := s.pickSyncPeerLocked(head + 1); alt != nil {
+			s.sync.peer = alt
+			s.requestHeadersLocked()
+		}
 		return nil
 	}
-	// Cheap checks before buffering unverified blocks: size, numbering and
-	// parent links (the certificate that proves them may only come later).
-	parent := s.chain.CurrentBlock().Hash()
-	if n := len(s.sync.buf); n > 0 {
-		parent = s.sync.buf[n-1].Block.Hash()
-	}
-	bytes := s.bufSize()
-	for i, x := range run {
-		if x.Block == nil || x.Block.Number() != want+uint64(i) || x.Block.ParentHash() != parent ||
-			x.Block.Stripped().Size() > core.MaxBlockSize {
-			s.log.Warn("sync: peer sent malformed or unlinked blocks", "peer", p.String())
-			s.sync.buf, s.sync.bufBytes = nil, 0
-			return errProtocol
+	t, err := s.chain.VerifySyncHeaders(m.Headers, m.Cert)
+	if err != nil {
+		if m.Headers[0] != nil && m.Headers[0].Number <= head {
+			s.requestHeadersLocked() // our head moved (gossip) since we asked
+			return nil
 		}
-		parent = x.Block.Hash()
-		bytes += int(x.Block.Size())
-		p.knownBlk.Add(x.Block.Hash())
-	}
-	s.sync.buf = append(s.sync.buf, run...)
-	s.sync.bufBytes = bytes
-	if len(s.sync.buf) > maxSyncBufBlocks || s.sync.bufBytes > maxSyncBufBytes {
-		s.log.Warn("sync: peer sent too many blocks without a certificate", "peer", p.String(),
-			"blocks", len(s.sync.buf), "bytes", s.sync.bufBytes)
-		s.sync.buf, s.sync.bufBytes = nil, 0
+		s.banSyncLocked(p, "invalid headers: "+err.Error())
 		return errProtocol
 	}
-	last := -1
-	for i, x := range s.sync.buf {
-		if x.Cert != nil {
-			last = i
-		}
-	}
-	if last >= 0 {
-		// Import epoch by epoch: InsertChain refuses runs crossing a boundary.
-		cfg := s.chain.Config()
-		chunk := s.sync.buf[:last+1]
-		for len(chunk) > 0 {
-			end := len(chunk) - 1
-			for i, x := range chunk {
-				if cfg.IsEpochEnd(x.Block.Number()) {
-					end = i
-					break
-				}
-			}
-			n, err := s.chain.InsertChain(chunk[:end+1])
-			if err != nil {
-				s.log.Warn("sync: invalid blocks", "peer", p.String(), "imported", n, "err", err)
-				s.sync.buf, s.sync.bufBytes = nil, 0
-				return errProtocol
-			}
-			chunk = chunk[end+1:]
-		}
-		s.sync.buf = s.sync.buf[last+1:]
-		s.sync.bufBytes = s.bufSize()
-	}
-	head = s.chain.CurrentBlock().Number()
-	if p.Head() > head+uint64(len(s.sync.buf)) || (len(s.sync.buf) > 0 && last < 0) {
-		s.requestNextLocked(head)
-	}
+	s.sync.target = t
+	s.requestBodiesLocked()
 	return nil
 }
 
-// bufSize returns the encoded size of the sync buffer (Block.Size is cached).
-func (s *Server) bufSize() int {
-	n := 0
-	for _, x := range s.sync.buf {
-		n += int(x.Block.Size())
+// onBlocks handles a body response: each block must be the next one and
+// match its authenticated header; it is imported immediately.
+func (s *Server) onBlocks(p *Peer, run []types.BlockAndCert) error {
+	s.sync.mu.Lock()
+	defer s.sync.mu.Unlock()
+	if p != s.sync.peer || s.sync.phase != syncBodies || s.sync.target == nil {
+		return nil // unsolicited or late
 	}
-	return n
+	t := s.sync.target
+	if len(run) == 0 {
+		if s.chain.CurrentBlock().Number() >= t.To() {
+			s.continueLocked() // we got them elsewhere meanwhile
+			return nil
+		}
+		s.banSyncLocked(p, "served headers but no bodies")
+		return errProtocol
+	}
+	for _, x := range run {
+		if x.Block == nil {
+			s.banSyncLocked(p, "empty block entry")
+			return errProtocol
+		}
+		n := x.Block.Number()
+		head := s.chain.CurrentBlock().Number()
+		if n <= head {
+			continue // imported meanwhile (gossip)
+		}
+		if n > t.To() {
+			break
+		}
+		if n != head+1 {
+			s.banSyncLocked(p, "bodies out of order")
+			return errProtocol
+		}
+		err := s.chain.InsertSynced(t, x.Block)
+		switch {
+		case err == nil:
+			p.knownBlk.Add(x.Block.Hash())
+		case errors.Is(err, core.ErrKnownBlock):
+		case errors.Is(err, core.ErrChainClosed):
+			return nil
+		default:
+			s.banSyncLocked(p, "bad body: "+err.Error())
+			return errProtocol
+		}
+	}
+	s.continueLocked()
+	return nil
 }
 
 func (s *Server) broadcastBlocks() {

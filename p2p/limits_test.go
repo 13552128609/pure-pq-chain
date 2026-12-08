@@ -155,26 +155,108 @@ func TestGetBlocksWithoutReading(t *testing.T) {
 	}
 }
 
-// Blocks that arrive while no request is outstanding are ignored, and a
-// response whose blocks do not link to our head is a protocol violation.
-func TestSyncRejectsUnsolicitedAndUnlinked(t *testing.T) {
-	s, chain := limitsServer(t, "")
-	p, _ := testPeer()
-	p.head.Store(10)
-	unlinked := []types.BlockAndCert{{Block: types.NewBlock(&types.Header{Number: 1, ParentHash: common.Hash{0xde, 0xad}}, nil)}}
+// sourceChain builds, on the same genesis as limitsServer, a chain of n
+// blocks with stored certificates: the honest side of a sync.
+func sourceChain(t *testing.T, server *core.BlockChain, n int) *core.BlockChain {
+	t.Helper()
+	val, _ := pq.KeyFromSeed(pq.AlgSLHDSASHAKE128f, make([]byte, 32))
+	db, _ := core.OpenDatabase("")
+	src, err := core.NewBlockChain(db, server.Genesis())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < n; i++ {
+		res, err := src.BuildBlock(src.CurrentBlock().Time()+5, nil, val)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := res.Block
+		sig, _ := val.Sign(types.DomainVote, types.VoteSignBytes(src.Config().ChainID, types.Precommit, b.Number(), 0, b.Hash()))
+		cert := &types.CommitCert{Height: b.Number(), BlockHash: b.Hash(), Sigs: []types.CommitSig{{Index: 0, Sig: sig}}}
+		if err := src.InsertBlock(b, cert); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return src
+}
 
-	s.sync.peer, s.sync.inflight = p, false
-	if err := s.onBlocks(p, unlinked); err != nil || len(s.sync.buf) != 0 {
-		t.Fatalf("unsolicited blocks: err %v, buffered %d", err, len(s.sync.buf))
+// Header-first sync: headers are verified against the certificate before
+// any body is requested; bodies are imported one by one as they arrive.
+// Unsolicited answers are ignored; headers that do not verify, or bodies
+// that do not match the verified headers, get the peer banned from sync.
+func TestHeaderFirstSync(t *testing.T) {
+	s, chain := limitsServer(t, "")
+	src := sourceChain(t, chain, 3)
+	hs, cert := src.SyncHeaders(1)
+	if len(hs) != 3 || cert == nil || cert.Height != 3 {
+		t.Fatalf("SyncHeaders: %d headers, cert %v", len(hs), cert)
 	}
-	s.sync.inflight = true
-	if err := s.onBlocks(p, unlinked); !errors.Is(err, errProtocol) {
-		t.Fatalf("unlinked blocks: %v, want protocol error", err)
+	p, _ := testPeer()
+	p.head.Store(3)
+
+	// Unsolicited headers / blocks change nothing.
+	if err := s.onHeaders(p, &headersMsg{Headers: hs, Cert: cert}); err != nil || s.sync.phase != syncIdle {
+		t.Fatalf("unsolicited headers: %v phase %d", err, s.sync.phase)
 	}
-	linked := []types.BlockAndCert{{Block: types.NewBlock(&types.Header{Number: 1, ParentHash: chain.CurrentBlock().Hash()}, nil)}}
-	s.sync.inflight = true
-	if err := s.onBlocks(p, linked); err != nil || len(s.sync.buf) != 1 {
-		t.Fatalf("linked block: err %v, buffered %d", err, len(s.sync.buf))
+	// Solicited headers that verify: the target is set, bodies requested.
+	s.sync.peer, s.sync.phase = p, syncHeaders
+	if err := s.onHeaders(p, &headersMsg{Headers: hs, Cert: cert}); err != nil || s.sync.phase != syncBodies || s.sync.target.To() != 3 {
+		t.Fatalf("valid headers: %v phase %d", err, s.sync.phase)
+	}
+	// Bodies arrive and are imported immediately, in order.
+	run := src.SyncRange(1, 8<<20)
+	if err := s.onBlocks(p, run[:1]); err != nil || chain.CurrentBlock().Number() != 1 {
+		t.Fatalf("first body: %v head %d", err, chain.CurrentBlock().Number())
+	}
+	if err := s.onBlocks(p, run[1:]); err != nil || chain.CurrentBlock().Hash() != src.CurrentBlock().Hash() {
+		t.Fatalf("remaining bodies: %v head %d", err, chain.CurrentBlock().Number())
+	}
+	if s.syncBannedLocked(p) {
+		t.Fatal("honest peer banned")
+	}
+}
+
+func TestSyncBansBadHeadersAndBodies(t *testing.T) {
+	s, chain := limitsServer(t, "")
+	src := sourceChain(t, chain, 3)
+	hs, cert := src.SyncHeaders(1)
+
+	// Forged certificate: banned, and the ban survives reconnecting (a new
+	// Peer for the same address).
+	p, _ := testPeer()
+	p.head.Store(3)
+	forged := &types.CommitCert{Height: cert.Height, BlockHash: cert.BlockHash,
+		Sigs: []types.CommitSig{{Index: 0, Sig: append([]byte{0}, cert.Sigs[0].Sig[1:]...)}}}
+	s.sync.peer, s.sync.phase = p, syncHeaders
+	if err := s.onHeaders(p, &headersMsg{Headers: hs, Cert: forged}); !errors.Is(err, errProtocol) {
+		t.Fatalf("forged certificate: %v", err)
+	}
+	again, _ := testPeer()
+	if !s.syncBannedLocked(again) {
+		t.Fatal("ban lifted by reconnecting")
+	}
+	delete(s.sync.bans, syncKey(again))
+
+	// Unlinked headers: banned.
+	bad := []*types.Header{hs[0], hs[2]}
+	s.sync.peer, s.sync.phase = p, syncHeaders
+	if err := s.onHeaders(p, &headersMsg{Headers: bad, Cert: cert}); !errors.Is(err, errProtocol) {
+		t.Fatalf("unlinked headers: %v", err)
+	}
+	delete(s.sync.bans, syncKey(p))
+
+	// Valid headers, then a body that does not match them: banned, nothing
+	// imported, nothing kept in memory.
+	s.sync.peer, s.sync.phase = p, syncHeaders
+	if err := s.onHeaders(p, &headersMsg{Headers: hs, Cert: cert}); err != nil {
+		t.Fatal(err)
+	}
+	fake := types.NewBlock(&types.Header{Number: 1, ParentHash: chain.CurrentBlock().Hash()}, nil)
+	if err := s.onBlocks(p, []types.BlockAndCert{{Block: fake}}); !errors.Is(err, errProtocol) {
+		t.Fatalf("mismatching body: %v", err)
+	}
+	if chain.CurrentBlock().Number() != 0 || s.sync.target != nil || !s.syncBannedLocked(p) {
+		t.Fatal("mismatching body imported, kept, or not punished")
 	}
 }
 
@@ -185,14 +267,15 @@ func TestSyncPeerTimeoutBans(t *testing.T) {
 	liar, _ := testPeer()
 	liar.head.Store(1_000_000)
 	s.sync.mu.Lock()
-	s.sync.peer, s.sync.inflight, s.sync.deadline = liar, true, time.Now().Add(-time.Second)
+	s.sync.peer, s.sync.phase, s.sync.deadline = liar, syncHeaders, time.Now().Add(-time.Second)
 	s.sync.mu.Unlock()
 	s.syncWith(liar)
-	if !liar.syncBanned() {
+	s.sync.mu.Lock()
+	defer s.sync.mu.Unlock()
+	if !s.syncBannedLocked(liar) {
 		t.Fatal("timed-out sync peer not banned")
 	}
-	// The banned peer is not picked again, even with the highest head.
-	if q := s.pickSyncPeer(1); q == liar {
+	if q := s.pickSyncPeerLocked(1); q == liar {
 		t.Fatal("banned peer picked as sync source")
 	}
 }

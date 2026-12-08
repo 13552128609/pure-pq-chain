@@ -22,6 +22,8 @@ const (
 	msgTxs        byte = 0x14
 	msgProposal   byte = 0x15
 	msgVote       byte = 0x16
+	msgGetHeaders byte = 0x17
+	msgHeaders    byte = 0x18
 	msgDisconnect byte = 0x1f
 )
 
@@ -40,7 +42,18 @@ type statusMsg struct {
 
 type getBlocksMsg struct {
 	From  uint64
-	Count uint64
+	Count uint64 // at most this many blocks (0 = up to the size limit)
+}
+
+type getHeadersMsg struct {
+	From uint64
+}
+
+// headersMsg answers getHeadersMsg: headers from From to the next anchor
+// (or the head) and the commit certificate of the last one.
+type headersMsg struct {
+	Headers []*types.Header
+	Cert    *types.CommitCert `rlp:"nil"`
 }
 
 type disconnectMsg struct{ Reason string }
@@ -100,19 +113,14 @@ type Peer struct {
 	// syncing node waits for each response before asking again, so more than
 	// maxQueuedBlockResponses means the peer requests without reading.
 	blocksQueued atomic.Int32
-	// syncBanUntil (unix nanos): the peer timed out or lied about its head
-	// while we synced from it; do not pick it as a sync source until then.
-	syncBanUntil atomic.Int64
 	lastStatus   time.Time // read loop only
 }
 
 const (
 	maxQueuedBlockResponses = 2
-	syncBanTime             = 10 * time.Minute
+	syncBanTime             = 30 * time.Minute // a peer that served bad sync data, or none in time
 	minStatusInterval       = time.Second
 )
-
-func (p *Peer) syncBanned() bool { return time.Now().UnixNano() < p.syncBanUntil.Load() }
 
 func newPeer(c *conn, res *handshakeResult, inbound bool) *Peer {
 	return &Peer{
@@ -156,7 +164,7 @@ func (p *Peer) writeLoop() {
 		select {
 		case m := <-p.queue:
 			err := p.c.WriteMsg(m.code, m.val)
-			if m.code == msgBlocks {
+			if m.code == msgBlocks || m.code == msgHeaders {
 				p.blocksQueued.Add(-1)
 			}
 			if err != nil {
