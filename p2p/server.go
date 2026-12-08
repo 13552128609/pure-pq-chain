@@ -68,6 +68,8 @@ type Server struct {
 	peers   map[*Peer]struct{}
 	dialing map[string]bool // static peer addresses being kept connected
 	ln      net.Listener
+	perIP   map[string]int // inbound connections (handshaking or registered) per remote IP
+	hsSlots chan struct{}  // bounds concurrent inbound handshakes
 
 	allowMu sync.RWMutex
 	allowed map[NodeID]bool // local trusted-link allowlist (on-chain validators are always allowed)
@@ -112,6 +114,8 @@ func NewServer(cfg Config, chain *core.BlockChain, pool *txpool.Pool) *Server {
 		dialing:  dialing,
 		allowed:  allowed,
 		seenCons: newKnownSet(),
+		perIP:    map[string]int{},
+		hsSlots:  make(chan struct{}, cfg.MaxPeers),
 	}
 	s.hs = &HandshakeConfig{
 		ChainID: chain.Config().ChainID.Uint64(),
@@ -205,13 +209,33 @@ func (s *Server) acceptLoop() {
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
+		ip := remoteIP(fd)
+		if !s.admitInbound(ip) {
+			fd.Close()
+			continue
+		}
+		select {
+		case s.hsSlots <- struct{}{}:
+		default: // too many handshakes in flight
+			s.releaseInbound(ip)
+			fd.Close()
+			continue
+		}
+		s.wg.Add(1)
 		go func() {
-			if s.peerCount() >= s.cfg.MaxPeers {
-				fd.Close()
-				return
-			}
+			defer s.wg.Done()
+			stop := context.AfterFunc(s.ctx, func() { fd.Close() }) // unblock a handshake on Stop
+			defer stop()
 			c := newConn(fd)
 			res, err := s.hs.respond(c)
+			<-s.hsSlots
+			if err != nil || res.Trusted {
+				// Only public links keep counting against the per-IP limit:
+				// several validators/sentries may share an address (NAT, devnet).
+				s.releaseInbound(ip)
+			} else {
+				defer s.releaseInbound(ip)
+			}
 			if err != nil {
 				s.log.Debug("inbound handshake failed", "remote", fd.RemoteAddr(), "err", err)
 				c.Close()
@@ -220,6 +244,53 @@ func (s *Server) acceptLoop() {
 			s.runPeer(newPeer(c, res, true))
 		}()
 	}
+}
+
+// maxInboundPerIP bounds inbound connections from one address that are
+// handshaking or established as public links, so a single host cannot take
+// all slots. Loopback is exempt (local devnet, a co-located sentry).
+const maxInboundPerIP = 4
+
+// exemptIP is the key used for loopback connections (not limited).
+const exemptIP = ""
+
+var loopbackExempt = true // tests turn it off to exercise the limit locally
+
+func remoteIP(fd net.Conn) string {
+	if a, ok := fd.RemoteAddr().(*net.TCPAddr); ok {
+		if a.IP.IsLoopback() && loopbackExempt {
+			return exemptIP
+		}
+		if v4 := a.IP.To4(); v4 == nil {
+			return a.IP.Mask(net.CIDRMask(64, 128)).String() // IPv6: per /64
+		}
+		return a.IP.String()
+	}
+	return fd.RemoteAddr().String()
+}
+
+func (s *Server) admitInbound(ip string) bool {
+	if ip == exemptIP {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.perIP[ip] >= maxInboundPerIP {
+		return false
+	}
+	s.perIP[ip]++
+	return true
+}
+
+func (s *Server) releaseInbound(ip string) {
+	if ip == exemptIP {
+		return
+	}
+	s.mu.Lock()
+	if s.perIP[ip]--; s.perIP[ip] <= 0 {
+		delete(s.perIP, ip)
+	}
+	s.mu.Unlock()
 }
 
 func (s *Server) dialLoop(sp StaticPeer) {
@@ -263,10 +334,14 @@ func (s *Server) dialLoop(sp StaticPeer) {
 	}
 }
 
-func (s *Server) peerCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.peers)
+func (s *Server) publicCountLocked() int {
+	n := 0
+	for q := range s.peers {
+		if !q.trusted {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *Server) hasTrusted(id NodeID) bool {
@@ -295,6 +370,19 @@ func (s *Server) preferred(p *Peer) bool {
 // if p was dropped as a duplicate trusted link.
 func (s *Server) runPeer(p *Peer) bool {
 	s.mu.Lock()
+	if s.ctx.Err() != nil { // stopping: a handshake finished after Stop
+		s.mu.Unlock()
+		p.close()
+		return false
+	}
+	// MaxPeers bounds public links, checked at registration (concurrent
+	// handshakes could otherwise all pass an earlier check). Trusted links
+	// (own sentries, validators) are few and always admitted.
+	if !p.trusted && s.publicCountLocked() >= s.cfg.MaxPeers {
+		s.mu.Unlock()
+		p.close()
+		return false
+	}
 	if p.trusted {
 		for q := range s.peers {
 			if q.trusted && q.id == p.id { // keep a single link per trusted node
@@ -311,6 +399,7 @@ func (s *Server) runPeer(p *Peer) bool {
 	}
 	s.peers[p] = struct{}{}
 	s.mu.Unlock()
+	p.c.established()
 	s.log.Info("peer connected", "peer", p.String())
 
 	go p.writeLoop()
@@ -350,6 +439,14 @@ func (s *Server) handle(p *Peer, code byte, payload []byte) error {
 		if rlp.DecodeBytes(payload, &m) != nil {
 			return errProtocol
 		}
+		// Status is unauthenticated on public links: ignore floods (honest
+		// peers send one every StatusPeriod) and never trust it for long -
+		// a peer that does not deliver what it claims is banned from sync.
+		if now := time.Now(); now.Sub(p.lastStatus) < minStatusInterval {
+			return nil
+		} else {
+			p.lastStatus = now
+		}
 		p.head.Store(m.Head)
 		p.oldest.Store(m.Oldest)
 		if m.Head > s.chain.CurrentBlock().Number() {
@@ -361,7 +458,16 @@ func (s *Server) handle(p *Peer, code byte, payload []byte) error {
 		if rlp.DecodeBytes(payload, &m) != nil {
 			return errProtocol
 		}
-		p.send(msgBlocks, s.chain.SyncRange(m.From, MaxFrameSize-1024*1024))
+		// A syncing node waits for each response before asking again; a peer
+		// that keeps requesting without reading would pile up responses of up
+		// to 7 MB each in its send queue.
+		if p.blocksQueued.Load() >= maxQueuedBlockResponses {
+			return errProtocol
+		}
+		p.blocksQueued.Add(1)
+		if !p.send(msgBlocks, s.chain.SyncRange(m.From, MaxFrameSize-1024*1024)) {
+			p.blocksQueued.Add(-1)
+		}
 
 	case msgBlocks:
 		var run []types.BlockAndCert
@@ -380,10 +486,16 @@ func (s *Server) handle(p *Peer, code byte, payload []byte) error {
 		if b.Number() > p.Head() {
 			p.head.Store(b.Number())
 		}
-		head := s.chain.CurrentBlock().Number()
+		head := s.chain.CurrentBlock()
 		switch {
-		case b.Number() <= head:
-		case b.Number() == head+1:
+		case b.Number() <= head.Number():
+		case b.Number() == head.Number()+1:
+			// Only a block that extends our head is worth verifying: anything
+			// else would let a peer make us check a forged certificate (one
+			// SLH-DSA verification) for free, again and again.
+			if b.ParentHash() != head.Hash() {
+				return nil
+			}
 			if err := s.chain.InsertBlock(b, bc.Cert); err != nil && !errors.Is(err, core.ErrKnownBlock) {
 				if b.ParentHash() == s.chain.CurrentBlock().Hash() {
 					s.log.Warn("invalid block from peer", "peer", p.String(), "number", b.Number(), "err", err)
@@ -432,9 +544,18 @@ type syncState struct {
 	mu       sync.Mutex
 	peer     *Peer
 	buf      []types.BlockAndCert // downloaded, waiting for a run-ending certificate
+	bufBytes int                  // encoded size of buf
 	inflight bool
 	deadline time.Time
 }
+
+// Limits on blocks buffered during sync before a certificate proves them.
+// A certificate is kept at least every CertInterval blocks, so an honest peer
+// never makes us hold more than one interval plus one response.
+const (
+	maxSyncBufBlocks = 2 * core.CertInterval
+	maxSyncBufBytes  = core.CertInterval*core.MaxBlockSize + MaxFrameSize
+)
 
 func (s *Server) status() *statusMsg {
 	head := s.chain.CurrentBlock()
@@ -450,14 +571,24 @@ func canServe(p *Peer, n uint64) bool { return p.Head() >= n && p.oldest.Load() 
 func (s *Server) syncWith(p *Peer) {
 	s.sync.mu.Lock()
 	defer s.sync.mu.Unlock()
-	if s.sync.inflight && time.Now().Before(s.sync.deadline) {
-		return
+	if s.sync.inflight {
+		if time.Now().Before(s.sync.deadline) {
+			return
+		}
+		// The current sync peer did not answer in time: it may be advertising
+		// a head it does not have. Do not use it again for a while.
+		if q := s.sync.peer; q != nil {
+			q.syncBanUntil.Store(time.Now().Add(syncBanTime).UnixNano())
+			s.log.Warn("sync: peer did not deliver blocks in time", "peer", q.String())
+		}
+		s.sync.inflight = false
+		s.sync.buf, s.sync.bufBytes = nil, 0
 	}
 	head := s.chain.CurrentBlock().Number()
 	if p.Head() <= head {
 		return
 	}
-	if !canServe(p, head+1+uint64(len(s.sync.buf))) {
+	if p.syncBanned() || !canServe(p, head+1+uint64(len(s.sync.buf))) {
 		alt := s.pickSyncPeer(head + 1)
 		if alt == nil {
 			s.log.Warn("no connected peer still stores the blocks we need; connect to an archive node",
@@ -467,7 +598,7 @@ func (s *Server) syncWith(p *Peer) {
 		p = alt
 	}
 	if s.sync.peer != p {
-		s.sync.buf = nil
+		s.sync.buf, s.sync.bufBytes = nil, 0
 	}
 	s.sync.peer = p
 	s.requestNextLocked(head)
@@ -477,7 +608,7 @@ func (s *Server) syncWith(p *Peer) {
 func (s *Server) pickSyncPeer(n uint64) *Peer {
 	var best *Peer
 	for _, q := range s.Peers() {
-		if canServe(q, n) && (best == nil || q.Head() > best.Head()) {
+		if !q.syncBanned() && canServe(q, n) && (best == nil || q.Head() > best.Head()) {
 			best = q
 		}
 	}
@@ -497,7 +628,7 @@ func (s *Server) requestNextLocked(head uint64) {
 func (s *Server) onBlocks(p *Peer, run []types.BlockAndCert) error {
 	s.sync.mu.Lock()
 	defer s.sync.mu.Unlock()
-	if p != s.sync.peer {
+	if p != s.sync.peer || !s.sync.inflight {
 		return nil // unsolicited
 	}
 	s.sync.inflight = false
@@ -507,7 +638,7 @@ func (s *Server) onBlocks(p *Peer, run []types.BlockAndCert) error {
 		if p.oldest.Load() <= from {
 			p.oldest.Store(from + 1)
 		}
-		s.sync.buf = nil
+		s.sync.buf, s.sync.bufBytes = nil, 0
 		if alt := s.pickSyncPeer(s.chain.CurrentBlock().Number() + 1); alt != nil {
 			s.sync.peer = alt
 			s.requestNextLocked(s.chain.CurrentBlock().Number())
@@ -524,19 +655,33 @@ func (s *Server) onBlocks(p *Peer, run []types.BlockAndCert) error {
 		run = run[1:]
 	}
 	if len(run) == 0 || run[0].Block.Number() != want {
-		s.sync.buf = nil
+		s.sync.buf, s.sync.bufBytes = nil, 0
 		return nil
 	}
-	for _, x := range run {
-		if x.Block == nil {
+	// Cheap checks before buffering unverified blocks: size, numbering and
+	// parent links (the certificate that proves them may only come later).
+	parent := s.chain.CurrentBlock().Hash()
+	if n := len(s.sync.buf); n > 0 {
+		parent = s.sync.buf[n-1].Block.Hash()
+	}
+	bytes := s.bufSize()
+	for i, x := range run {
+		if x.Block == nil || x.Block.Number() != want+uint64(i) || x.Block.ParentHash() != parent ||
+			x.Block.Stripped().Size() > core.MaxBlockSize {
+			s.log.Warn("sync: peer sent malformed or unlinked blocks", "peer", p.String())
+			s.sync.buf, s.sync.bufBytes = nil, 0
 			return errProtocol
 		}
+		parent = x.Block.Hash()
+		bytes += int(x.Block.Size())
 		p.knownBlk.Add(x.Block.Hash())
 	}
 	s.sync.buf = append(s.sync.buf, run...)
-	if len(s.sync.buf) > 4*core.CertInterval {
-		s.log.Warn("sync: peer sent too many blocks without a certificate", "peer", p.String())
-		s.sync.buf = nil
+	s.sync.bufBytes = bytes
+	if len(s.sync.buf) > maxSyncBufBlocks || s.sync.bufBytes > maxSyncBufBytes {
+		s.log.Warn("sync: peer sent too many blocks without a certificate", "peer", p.String(),
+			"blocks", len(s.sync.buf), "bytes", s.sync.bufBytes)
+		s.sync.buf, s.sync.bufBytes = nil, 0
 		return errProtocol
 	}
 	last := -1
@@ -560,18 +705,28 @@ func (s *Server) onBlocks(p *Peer, run []types.BlockAndCert) error {
 			n, err := s.chain.InsertChain(chunk[:end+1])
 			if err != nil {
 				s.log.Warn("sync: invalid blocks", "peer", p.String(), "imported", n, "err", err)
-				s.sync.buf = nil
+				s.sync.buf, s.sync.bufBytes = nil, 0
 				return errProtocol
 			}
 			chunk = chunk[end+1:]
 		}
 		s.sync.buf = s.sync.buf[last+1:]
+		s.sync.bufBytes = s.bufSize()
 	}
 	head = s.chain.CurrentBlock().Number()
 	if p.Head() > head+uint64(len(s.sync.buf)) || (len(s.sync.buf) > 0 && last < 0) {
 		s.requestNextLocked(head)
 	}
 	return nil
+}
+
+// bufSize returns the encoded size of the sync buffer (Block.Size is cached).
+func (s *Server) bufSize() int {
+	n := 0
+	for _, x := range s.sync.buf {
+		n += int(x.Block.Size())
+	}
+	return n
 }
 
 func (s *Server) broadcastBlocks() {

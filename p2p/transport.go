@@ -43,8 +43,18 @@ import (
 )
 
 const (
-	ProtocolVersion  = 1
-	MaxFrameSize     = 8 * 1024 * 1024
+	ProtocolVersion = 1
+	MaxFrameSize    = 8 * 1024 * 1024
+	// handshakeFrameSize bounds frames before a peer is established: hello and
+	// auth messages carry at most one SLH-DSA-128f signature and public key.
+	handshakeFrameSize = 64 * 1024
+	// frameReadTimeout: an established peer must deliver each frame (header
+	// and body) within this time. Peers send Status every 10 s, so an honest
+	// idle link never hits it; a stalled or trickling sender is dropped.
+	frameReadTimeout = 90 * time.Second
+	// frameChunk: frame bodies are read in steps, so a header announcing a
+	// large frame does not make us allocate it before the bytes arrive.
+	frameChunk       = 64 * 1024
 	handshakeTimeout = 10 * time.Second
 	DomainP2P        = "PQCHAIN/P2P/v1"
 	PSKSize          = 32
@@ -69,9 +79,22 @@ type conn struct {
 	rmu, wmu       sync.Mutex
 	rAEAD, wAEAD   cipher.AEAD
 	rCount, wCount uint64
+
+	// Read limits (guarded by rmu). A new conn is in handshake mode: small
+	// frames and no per-frame deadline (the handshake sets its own).
+	maxFrame    uint32
+	readTimeout time.Duration
 }
 
-func newConn(fd net.Conn) *conn { return &conn{fd: fd} }
+func newConn(fd net.Conn) *conn { return &conn{fd: fd, maxFrame: handshakeFrameSize} }
+
+// established switches the conn from handshake limits to peer limits.
+func (c *conn) established() {
+	c.rmu.Lock()
+	c.maxFrame = MaxFrameSize
+	c.readTimeout = frameReadTimeout
+	c.rmu.Unlock()
+}
 
 func (c *conn) setKeys(readKey, writeKey []byte) error {
 	r, err := newGCM(readKey)
@@ -134,17 +157,28 @@ func (c *conn) WriteMsg(code byte, val interface{}) error {
 func (c *conn) ReadMsg() (byte, []byte, error) {
 	c.rmu.Lock()
 	defer c.rmu.Unlock()
+	if c.readTimeout > 0 {
+		c.fd.SetReadDeadline(time.Now().Add(c.readTimeout))
+	}
 	hdr := make([]byte, 4)
 	if _, err := io.ReadFull(c.fd, hdr); err != nil {
 		return 0, nil, err
 	}
 	size := binary.BigEndian.Uint32(hdr)
-	if size == 0 || size > MaxFrameSize {
+	if size == 0 || size > c.maxFrame {
 		return 0, nil, ErrFrameTooLarge
 	}
-	body := make([]byte, size)
-	if _, err := io.ReadFull(c.fd, body); err != nil {
-		return 0, nil, err
+	// Grow the buffer as data arrives instead of allocating `size` up front.
+	body := make([]byte, 0, min(size, frameChunk))
+	for uint32(len(body)) < size {
+		n := min(size-uint32(len(body)), frameChunk)
+		if cap(body)-len(body) < int(n) {
+			body = append(body, make([]byte, n)...)[:len(body)]
+		}
+		if _, err := io.ReadFull(c.fd, body[len(body):len(body)+int(n)]); err != nil {
+			return 0, nil, err
+		}
+		body = body[:len(body)+int(n)]
 	}
 	if c.rAEAD != nil {
 		pt, err := c.rAEAD.Open(body[:0], gcmNonce(c.rCount), body, hdr)

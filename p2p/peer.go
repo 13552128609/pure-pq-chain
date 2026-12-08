@@ -5,6 +5,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/wanchain/pure-pq-chain/core/types"
@@ -94,7 +95,24 @@ type Peer struct {
 	queue    chan outMsg
 	closed   chan struct{}
 	once     sync.Once
+
+	// blocksQueued counts GetBlocks responses queued but not yet written. A
+	// syncing node waits for each response before asking again, so more than
+	// maxQueuedBlockResponses means the peer requests without reading.
+	blocksQueued atomic.Int32
+	// syncBanUntil (unix nanos): the peer timed out or lied about its head
+	// while we synced from it; do not pick it as a sync source until then.
+	syncBanUntil atomic.Int64
+	lastStatus   time.Time // read loop only
 }
+
+const (
+	maxQueuedBlockResponses = 2
+	syncBanTime             = 10 * time.Minute
+	minStatusInterval       = time.Second
+)
+
+func (p *Peer) syncBanned() bool { return time.Now().UnixNano() < p.syncBanUntil.Load() }
 
 func newPeer(c *conn, res *handshakeResult, inbound bool) *Peer {
 	return &Peer{
@@ -137,7 +155,11 @@ func (p *Peer) writeLoop() {
 	for {
 		select {
 		case m := <-p.queue:
-			if err := p.c.WriteMsg(m.code, m.val); err != nil {
+			err := p.c.WriteMsg(m.code, m.val)
+			if m.code == msgBlocks {
+				p.blocksQueued.Add(-1)
+			}
+			if err != nil {
 				p.close()
 				return
 			}
