@@ -4,6 +4,12 @@
 
 里程碑 M1–M6 已完成（下文按里程碑记录，后面的里程碑可能修改前面的行为，以较新的一节为准）。
 
+浏览器插件钱包（Chrome、Firefox）在单独的仓库 [pure-pq-wallet](https://github.com/13552128609/pure-pq-wallet)：
+
+- [使用手册（带截图）](https://github.com/13552128609/pure-pq-wallet/blob/main/docs/使用手册.md)：安装插件、创建钱包、添加网络、转账、签名、连接 DApp
+- [内测安装说明](https://github.com/13552128609/pure-pq-wallet/blob/main/docs/install.md)
+- [安装包下载（GitHub Releases）](https://github.com/13552128609/pure-pq-wallet/releases)
+
 ## 一键启动本地网络（devnet）
 
 一条命令在本机起一个 7 个验证者的开发网络：首次运行会编译二进制、生成全部密钥和 genesis，然后启动所有验证者并等到出块。
