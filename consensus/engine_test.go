@@ -47,6 +47,18 @@ type testNode struct {
 	pool   *txpool.Pool
 	engine *Engine
 	cancel context.CancelFunc
+
+	// for restarts (restart_test.go)
+	mu        sync.Mutex // guards engine against the bus goroutines
+	key       *pq.PrivateKey
+	signPath  string
+	newEngine func(*Signer) *Engine
+}
+
+func (n *testNode) eng() *Engine {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.engine
 }
 
 // bus delivers every broadcast to all other running engines.
@@ -60,21 +72,29 @@ func (b *bus) send(from *testNode, msg interface{}) {
 	nodes := append([]*testNode(nil), b.nodes...)
 	b.mu.Unlock()
 	for _, n := range nodes {
-		if n == from || n.engine == nil {
+		e := n.eng()
+		if n == from || e == nil {
 			continue
 		}
-		go func(n *testNode) {
+		go func(e *Engine) {
 			switch m := msg.(type) {
 			case *types.Proposal:
-				n.engine.AddProposal(m)
+				e.AddProposal(m)
 			case *types.Vote:
-				n.engine.AddVote(m)
+				e.AddVote(m)
 			}
-		}(n)
+		}(e)
 	}
 }
 
 func startNet(t *testing.T, keys []*pq.PrivateKey, online []bool, funded common.Address) []*testNode {
+	return startNetWith(t, keys, online, funded, nil)
+}
+
+// startNetWith is startNet with given sign-state files (nil or "" entries:
+// a fresh file in a temp dir), so a test can pre-seed what each validator
+// signed before a simulated restart.
+func startNetWith(t *testing.T, keys []*pq.PrivateKey, online []bool, funded common.Address, signPaths []string) []*testNode {
 	g := genesisFor(keys, funded)
 	b := &bus{}
 	var nodes []*testNode
@@ -85,17 +105,27 @@ func startNet(t *testing.T, keys []*pq.PrivateKey, online []bool, funded common.
 		if err != nil {
 			t.Fatal(err)
 		}
-		n := &testNode{chain: chain, pool: txpool.New(chain)}
+		n := &testNode{chain: chain, pool: txpool.New(chain), key: k}
 		nodes = append(nodes, n)
 		if !online[i] {
 			continue
 		}
-		signer, _ := NewSigner(k, chain.Config().ChainID, filepath.Join(t.TempDir(), "signstate.json"))
-		node := n
-		n.engine = New(Config{Chain: chain, Pool: n.pool, Signer: signer, Logger: log.With("v", i),
-			TimeoutPropose: timeScale * 800 * time.Millisecond, TimeoutVote: timeScale * 300 * time.Millisecond,
-			TimeoutDelta: timeScale * 300 * time.Millisecond, Rebroadcast: timeScale * 500 * time.Millisecond,
-			Broadcast: func(m interface{}) { b.send(node, m) }})
+		n.signPath = filepath.Join(t.TempDir(), "signstate.json")
+		if i < len(signPaths) && signPaths[i] != "" {
+			n.signPath = signPaths[i]
+		}
+		signer, err := NewSigner(k, chain.Config().ChainID, n.signPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		node, logger := n, log.With("v", i)
+		n.newEngine = func(s *Signer) *Engine {
+			return New(Config{Chain: chain, Pool: node.pool, Signer: s, Logger: logger,
+				TimeoutPropose: timeScale * 800 * time.Millisecond, TimeoutVote: timeScale * 300 * time.Millisecond,
+				TimeoutDelta: timeScale * 300 * time.Millisecond, Rebroadcast: timeScale * 500 * time.Millisecond,
+				Broadcast: func(m interface{}) { b.send(node, m) }})
+		}
+		n.engine = n.newEngine(signer)
 	}
 	b.nodes = nodes
 	for _, n := range nodes {
@@ -103,7 +133,7 @@ func startNet(t *testing.T, keys []*pq.PrivateKey, online []bool, funded common.
 			ctx, cancel := context.WithCancel(context.Background())
 			n.cancel = cancel
 			go n.engine.Run(ctx)
-			t.Cleanup(cancel)
+			t.Cleanup(func() { n.mu.Lock(); c := n.cancel; n.mu.Unlock(); c() })
 		}
 	}
 	return nodes

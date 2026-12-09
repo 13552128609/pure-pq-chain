@@ -39,7 +39,21 @@ type signState struct {
 	Step      Step
 	SignBytes []byte
 	Sig       []byte
+	// Votes are the last maxKeptVotes votes signed at Height (oldest first),
+	// so a restarted validator can re-send them: the engine forgets its own
+	// votes on restart, and a prevote that only the old process sent may be
+	// what the other validators need for a quorum. Absent in older files.
+	Votes []signedMsg `json:",omitempty"`
 }
+
+type signedMsg struct {
+	SignBytes []byte
+	Sig       []byte
+}
+
+// maxKeptVotes covers the prevote and precommit of the last two rounds, the
+// same window the engine rebroadcasts.
+const maxKeptVotes = 4
 
 func (s *signState) cmp(h, r uint64, st Step) int {
 	switch {
@@ -119,6 +133,15 @@ func (s *Signer) sign(h, r uint64, st Step, domain string, msg []byte) ([]byte, 
 		return nil, err
 	}
 	next := signState{Height: h, Round: r, Step: st, SignBytes: msg, Sig: sig}
+	if s.state.Height == h {
+		next.Votes = append(next.Votes, s.state.Votes...)
+	}
+	if st != StepPropose {
+		next.Votes = append(next.Votes, signedMsg{SignBytes: msg, Sig: sig})
+		if n := len(next.Votes); n > maxKeptVotes {
+			next.Votes = next.Votes[n-maxKeptVotes:]
+		}
+	}
 	if err := s.persist(&next); err != nil {
 		return nil, fmt.Errorf("persist sign state: %w", err)
 	}
@@ -172,6 +195,47 @@ func (s *Signer) SignVote(t types.VoteType, height, round uint64, blockHash comm
 		return nil, err
 	}
 	return &types.Vote{Type: t, Height: height, Round: round, BlockHash: blockHash, Validator: s.Address(), Sig: sig}, nil
+}
+
+// PersistedVotes returns the votes this validator signed at height and
+// still holds in its persisted sign state (oldest first).
+//
+// After a restart the engine has forgotten the votes it cast, and its new
+// choice for the same position (typically nil after a propose timeout) can
+// differ from what it signed before the stop. The signer correctly refuses
+// that second vote; re-sending the original instead is not a double-sign,
+// and the other validators may need it for a quorum.
+func (s *Signer) PersistedVotes(height uint64) []*types.Vote {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Height != height {
+		return nil
+	}
+	msgs := s.state.Votes
+	if len(msgs) == 0 && s.state.Step != StepPropose { // sign state written before Votes existed
+		msgs = []signedMsg{{s.state.SignBytes, s.state.Sig}}
+	}
+	var out []*types.Vote
+	for _, m := range msgs {
+		cid, t, h, r, hash, err := types.ParseVoteSignBytes(m.SignBytes)
+		if err != nil || cid == nil || cid.Cmp(s.chainID) != 0 || h != height || len(m.Sig) == 0 ||
+			(t != types.Prevote && t != types.Precommit) {
+			continue
+		}
+		out = append(out, &types.Vote{Type: t, Height: h, Round: r, BlockHash: hash, Validator: s.Address(),
+			Sig: append([]byte(nil), m.Sig...)})
+	}
+	return out
+}
+
+// PersistedVote returns the persisted vote at exactly (height, round, t), or nil.
+func (s *Signer) PersistedVote(t types.VoteType, height, round uint64) *types.Vote {
+	for _, v := range s.PersistedVotes(height) {
+		if v.Type == t && v.Round == round {
+			return v
+		}
+	}
+	return nil
 }
 
 // SignProposal signs a proposal for (height, round).

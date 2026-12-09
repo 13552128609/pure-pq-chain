@@ -64,6 +64,16 @@ func VoteSignBytes(chainID *big.Int, t VoteType, height, round uint64, h common.
 	return b
 }
 
+// ParseVoteSignBytes decodes a message produced by VoteSignBytes. It lets a
+// restarted validator rebuild the vote it persisted before stopping.
+func ParseVoteSignBytes(b []byte) (chainID *big.Int, t VoteType, height, round uint64, h common.Hash, err error) {
+	var d voteSignBytes
+	if err = rlp.DecodeBytes(b, &d); err != nil {
+		return nil, 0, 0, 0, common.Hash{}, err
+	}
+	return d.ChainID, d.Type, d.Height, d.Round, d.BlockHash, nil
+}
+
 // Hash identifies a vote (for gossip dedupe).
 func (v *Vote) Hash() common.Hash { return rlpHash(v) }
 
