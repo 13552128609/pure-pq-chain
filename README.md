@@ -4,6 +4,95 @@
 
 里程碑 M1–M6 已完成（下文按里程碑记录，后面的里程碑可能修改前面的行为，以较新的一节为准）。
 
+## 一键启动本地网络（devnet）
+
+一条命令在本机起一个 7 个验证者的开发网络：首次运行会编译二进制、生成全部密钥和 genesis，然后启动所有验证者并等到出块。
+
+**前提**：Go 1.25+、`python3`、`curl`（脚本用它们查询节点状态）。
+
+```bash
+./scripts/devnet.sh start
+```
+
+启动成功后会打印各节点状态，例如：
+
+```
+node   pid       height   signers   head hash
+v0     12345     2        7/7       0x5779f41d7b91dfc4…
+...
+v6     12357     2        7/7       0x5779f41d7b91dfc4…
+```
+
+`signers` 是最新块提交证书里的签名数（7 个验证者至少 5 个才能出块；刚提交的块偶尔显示 6/7，迟到的签名随后会补进证书）。
+
+### 常用命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `./scripts/devnet.sh start` | 编译（源码没变时跳过）、首次运行时创建网络、启动所有未运行的验证者；网络已存在时从上次的高度继续 |
+| `./scripts/devnet.sh status` | 每个节点的进程号、高度、提交证书签名数、链头哈希 |
+| `./scripts/devnet.sh logs [i]` | 跟踪验证者 i 的日志（默认 0） |
+| `./scripts/devnet.sh attach [i]` | 进入验证者 i 的 JavaScript 控制台（走 IPC，含 `admin`） |
+| `./scripts/devnet.sh exec [i] 'JS'` | 在验证者 i 上执行一条语句，如 `exec 0 'admin.peers.length'` |
+| `./scripts/devnet.sh stop` | 停止所有验证者，链数据保留 |
+| `./scripts/devnet.sh reset` | 停止并删除整个网络（密钥、genesis、链数据） |
+
+### 生成的文件（默认目录 `./devnet7`）
+
+| 路径 | 内容 |
+| --- | --- |
+| `genesis.json` | 创世文件（chainId 7777） |
+| `keystore/UTC--*.json` | 3 个已充值账户，每个 1,000,000 PQC |
+| `password.txt` | 所有 keystore 的密码（权限 0600） |
+| `validator<i>/` | 验证者 i 的签名密钥（SLH-DSA-128f）和 P2P 节点密钥 `nodekey` |
+| `psk.txt` | 验证者之间加密链路的预共享密钥 |
+| `v<i>/` | 验证者 i 的链数据，IPC 套接字在 `v<i>/pqnode.ipc` |
+| `v<i>.log` | 验证者 i 的日志 |
+| `create.log` | 创建网络时的输出（验证者地址、节点 ID、账户地址） |
+
+验证者 i 的 JSON-RPC 是 `http://127.0.0.1:$((8545+i))`，P2P 端口是 `127.0.0.1:$((30300+i))`。
+
+### 试一笔转账
+
+```bash
+K=$(ls devnet7/keystore/UTC--* | head -1)
+./bin/pqwallet transfer --key "$K" --password-file devnet7/password.txt --to 0x1111111111111111111111111111111111111111 --value 1.5 --wait
+./bin/pqwallet balance 0x1111111111111111111111111111111111111111
+```
+
+用户账户是 SLH-DSA-128s，签一笔交易约 1–2 秒。其他钱包命令（发 token、部署合约等）见 `./bin/pqwallet`，用法在下文 M4 一节。
+
+### 参数
+
+通过环境变量设置，**只在首次创建网络时生效**（改了要先 `reset`），端口和 `MODE` 例外，每次 `start` 都读取：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `N` | 7 | 验证者个数 |
+| `PERIOD` | 5 | 出块间隔（秒） |
+| `EPOCH` | 17280 | epoch 长度（块） |
+| `ACCOUNTS` | 3 | 充值账户个数 |
+| `BOND` / `EPOCH_REWARD` | 0 / 0 | 验证者保证金 / 每个 epoch 增发的奖励（PQC） |
+| `DIR` | `./devnet7` | 网络目录；IPC 路径不能超过 100 字节，目录不要太深 |
+| `P2P_BASE` / `HTTP_BASE` | 30300 / 8545 | 端口起点，验证者 i 用起点 + i |
+| `MODE` | `archive` | `archive` 归档节点或 `pruned` 裁剪节点 |
+| `BUILD` | 0 | 设为 1 强制重新编译 |
+
+例如，在另一组端口上起一个 4 个验证者、1 秒出块的网络，与默认网络并存：
+
+```bash
+DIR=./devnet4 N=4 PERIOD=1 P2P_BASE=31300 HTTP_BASE=9545 ./scripts/devnet.sh start
+DIR=./devnet4 P2P_BASE=31300 HTTP_BASE=9545 ./scripts/devnet.sh status
+```
+
+同一个网络的每条命令都要带上相同的 `DIR` 和端口变量。
+
+### 常见问题
+
+- **“no blocks after …s”**：看 `devnet7/v*.log`。常见原因是端口被占用（换 `P2P_BASE` / `HTTP_BASE`），或 `devnet7` 是旧版本代码创建的（共识规则或同步协议改过之后旧数据可能无法继续）：`reset` 后重新 `start`。
+- **停掉单个验证者做容错测试**：`kill "$(cat devnet7/v6.pid)"`；之后 `start` 只会重新启动没在运行的验证者，它会自动同步追上。7 个里停 2 个仍出块，停 3 个停链。
+- **testnet / mainnet**：不要用 `devnet.sh`（它在一台机器上生成所有私钥）。每个运营方在自己的机器上用 `scripts/node.sh`，genesis 走下文“启动 devnet / testnet / mainnet”一节的仪式。
+
 ## M1 已完成
 - `crypto/pq`：SLH-DSA-SHAKE-128s/128f 封装（CIRCL）、地址派生、域分离、Argon2id+AES-256-GCM keystore
 - `crypto/pq/osslref`：OpenSSL ≥3.5 交叉校验（`-tags openssl`，双向互验 + 确定性签名逐字节一致）
