@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import assert from "node:assert/strict";
 import { ethers } from "ethers";
-import { loadPQ, PQWallet, PQKey, ALG_128S, ALG_ID, decodeTransaction } from "../index.js";
+import { loadPQ, PQWallet, PQKey, PQProvider, ALG_128S, ALG_ID, decodeTransaction } from "../index.js";
 
 const RPC = process.env.PQ_RPC ?? "http://127.0.0.1:8545";
 const art = (n) => JSON.parse(fs.readFileSync(new URL(`../../../contracts/build/${n}.json`, import.meta.url)));
@@ -23,6 +23,20 @@ const r1 = await tx1.wait();
 assert.equal(r1.status, 1);
 assert.equal(await provider.getBalance(bob), ethers.parseEther("1.25"));
 step(`native transfer ok in block ${r1.blockNumber} (${Date.now() - t} ms incl. SLH-DSA signing)`);
+
+// 1b. Reading PQ transactions and blocks back: plain ethers.JsonRpcProvider
+// cannot parse them (no v/r/s, an 8 KB "signature", no difficulty); PQProvider can.
+const reader = new PQProvider(RPC, undefined, { staticNetwork: true });
+const got = await reader.getTransaction(tx1.hash);
+assert.equal(got.from.toLowerCase(), wallet.address.toLowerCase());
+assert.equal(got.value, ethers.parseEther("1.25"));
+const blk = await reader.getBlock(r1.blockNumber, true);
+assert.ok(blk.prefetchedTransactions.some((x) => x.hash === tx1.hash));
+const rawTx = await reader.send("eth_getTransactionByHash", [tx1.hash]);
+assert.equal(rawTx.signature, undefined);
+if (rawTx.pqSignature !== undefined) assert.ok(rawTx.pqSignature.length > 1000);
+await assert.rejects(provider.getTransaction(tx1.hash)); // the gap PQProvider closes
+step(`PQProvider reads the transaction and block back (sigAlg ${rawTx.sigAlg})`);
 
 // 2. Deploy an ERC-20 with ContractFactory.
 const T = art("PQToken");

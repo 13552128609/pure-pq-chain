@@ -5,14 +5,14 @@
 // own Go code compiled to WebAssembly (pqchain.wasm), so JS and the chain can
 // never disagree on an encoding.
 //
-//   import { loadPQ, PQWallet } from "pqchain-sdk";
+//   import { loadPQ, PQWallet, PQProvider } from "pqchain-sdk";
 //   await loadPQ();
-//   const provider = new ethers.JsonRpcProvider("http://127.0.0.1:8545");
+//   const provider = new PQProvider("http://127.0.0.1:8545");   // reads txs/blocks too
 //   const wallet = await PQWallet.fromKeystore(json, password, provider);
 //   const token = new ethers.Contract(addr, abi, wallet);
 //   await (await token.transfer(to, 10n)).wait();
 import {
-  AbstractSigner, Signature, TransactionResponse, getAddress, hexlify, keccak256, toBeHex, toUtf8Bytes,
+  AbstractSigner, JsonRpcProvider, Signature, TransactionResponse, getAddress, hexlify, keccak256, toBeHex, toUtf8Bytes,
 } from "ethers";
 
 let ready = null;
@@ -126,6 +126,59 @@ function hexToBytes(h) {
 // SLH-DSA transactions have no ECDSA v/r/s; ethers' TransactionResponse
 // requires a Signature object, so we attach this inert placeholder.
 const NO_ECDSA = Signature.from({ r: "0x" + "00".repeat(31) + "01", s: "0x" + "00".repeat(31) + "01", v: 27 });
+
+// ---- reading PQ transactions and blocks with ethers -----------------------
+// Node responses differ from Ethereum in ways ethers v6 rejects:
+//   - transactions carry no ECDSA v/r/s ("missing r"), and
+//     eth_getTransactionByHash returns the SLH-DSA signature as "signature",
+//     which ethers parses as a 65-byte ECDSA signature ("invalid raw
+//     signature length");
+//   - blocks have no difficulty ("invalid value for value.difficulty").
+// normalizeTx / normalizeBlock fill in the inert NO_ECDSA placeholder
+// (r = s = 1, v = 27, not a valid ECDSA signature), move the SLH-DSA
+// signature to pqSignature, and set difficulty 0. The real PQ fields (sigAlg,
+// publicKey, pqSignature) are kept. The PQ browser wallet applies the same
+// rewrite to what it returns to pages.
+const ONE32 = "0x" + "00".repeat(31) + "01";
+export function normalizeTx(tx) {
+  if (!tx || typeof tx !== "object") return tx;
+  let out = tx;
+  if (typeof tx.signature === "string" && tx.signature.length !== 132) {
+    const { signature, ...rest } = tx;
+    out = { ...rest, pqSignature: signature };
+  }
+  if (out.r === undefined) out = { ...out, v: "0x1b", r: ONE32, s: ONE32 };
+  return out;
+}
+export function normalizeBlock(b) {
+  if (!b || typeof b !== "object") return b;
+  const out = { ...b };
+  if (out.difficulty == null) out.difficulty = "0x0";
+  if (Array.isArray(out.transactions)) out.transactions = out.transactions.map(normalizeTx);
+  return out;
+}
+const TX_METHODS = new Set(["eth_getTransactionByHash", "eth_getTransactionByBlockHashAndIndex", "eth_getTransactionByBlockNumberAndIndex"]);
+const BLOCK_METHODS = new Set(["eth_getBlockByNumber", "eth_getBlockByHash"]);
+/** Rewrite a JSON-RPC result of `method` so ethers v6 can parse it. */
+export function normalizeResult(method, result) {
+  if (TX_METHODS.has(method)) return normalizeTx(result);
+  if (BLOCK_METHODS.has(method)) return normalizeBlock(result);
+  return result;
+}
+
+/**
+ * ethers v6 JsonRpcProvider for PQ-Chain: identical, except that
+ * getTransaction / getBlock(n, true) and friends parse PQ transactions and
+ * blocks (see normalizeResult). Use it in place of ethers.JsonRpcProvider.
+ */
+export class PQProvider extends JsonRpcProvider {
+  async _send(payload) {
+    const res = await super._send(payload);
+    const reqs = Array.isArray(payload) ? payload : [payload];
+    const byId = new Map(reqs.map((q) => [q.id, q.method]));
+    return res.map((r) => ("result" in r && byId.has(r.id) ? { ...r, result: normalizeResult(byId.get(r.id), r.result) } : r));
+  }
+}
 
 /**
  * ethers v6 Signer backed by an SLH-DSA key. Works with ethers.Contract and

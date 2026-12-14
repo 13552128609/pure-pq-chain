@@ -186,9 +186,11 @@ pqnode --mode pruned --history-blocks 200000 ...   # 或直接指定保留的区
 
 ```js
 import { ethers } from "ethers";
-import { loadPQ, PQWallet } from "pqchain-sdk";
+import { loadPQ, PQWallet, PQProvider } from "pqchain-sdk";
 await loadPQ();
-const provider = new ethers.JsonRpcProvider("http://127.0.0.1:8545");
+// PQProvider = ethers.JsonRpcProvider that can also parse PQ transactions and blocks
+// (getTransaction / getBlock(n, true)); plain JsonRpcProvider fails on them.
+const provider = new PQProvider("http://127.0.0.1:8545");
 const wallet = await PQWallet.fromKeystore(keystoreJson, password, provider);
 const token = new ethers.Contract(tokenAddr, erc20Abi, wallet);
 await (await token.transfer(to, ethers.parseEther("1"))).wait();
