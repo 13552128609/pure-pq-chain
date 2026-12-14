@@ -292,14 +292,20 @@ func (api *EthAPI) GetBlockByHash(h common.Hash, full bool) map[string]interface
 	return marshalBlock(b, full)
 }
 
+// GetTransactionByHash also returns the full post-quantum signature, which the
+// block methods leave out (several KB per transaction).
 func (api *EthAPI) GetTransactionByHash(h common.Hash) map[string]interface{} {
-	if tx, b, idx := api.b.Chain.GetTransaction(h); tx != nil {
-		return marshalTx(tx, b, idx)
+	var m map[string]interface{}
+	var tx *types.Transaction
+	if t, b, idx := api.b.Chain.GetTransaction(h); t != nil {
+		tx, m = t, marshalTx(t, b, idx)
+	} else if t := api.b.Pool.Get(h); t != nil {
+		tx, m = t, marshalTx(t, nil, 0)
+	} else {
+		return nil
 	}
-	if tx := api.b.Pool.Get(h); tx != nil {
-		return marshalTx(tx, nil, 0)
-	}
-	return nil
+	m["signature"] = hexutil.Bytes(tx.Signature())
+	return m
 }
 
 func (api *EthAPI) GetTransactionReceipt(h common.Hash) map[string]interface{} {
